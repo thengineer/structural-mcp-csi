@@ -1,0 +1,206 @@
+using System.Diagnostics;
+using CSiAPIv1;
+using ModelContextProtocol;
+
+namespace CsiMcp;
+
+public sealed class CsiSessions : IDisposable
+{
+    private readonly StaDispatcher _sta = new();
+    private readonly Dictionary<Guid, CsiSession> _sessions = [];
+
+    public Task<Guid> OpenAsync(string? installationId, string modelPath, OpenMode mode, bool visible) =>
+        OpenAsync(installationId, modelPath, mode, visible, null, default);
+
+    internal async Task<Guid> OpenAsync(string? installationId, string modelPath, OpenMode mode, bool visible,
+        Func<ModelOpenPlan, CancellationToken, Task<string>>? confirmUpgrade, CancellationToken cancellationToken)
+    {
+        string source = Path.GetFullPath(modelPath);
+        var header = ModelFileVersion.Read(source);
+        var installed = Installation.Discover().Where(i => File.Exists(i.Executable)).ToArray();
+        var plan = ModelOpenPlan.Prepare(source, header, installationId, mode, installed);
+        // Wait for the human outside the STA so other sessions can still do work.
+        string path = source;
+        if (plan.IsUpgrade)
+            path = confirmUpgrade is null ? throw new McpException($"upgrade_required: {source} ({header.SavedWithVersion} to {plan.Target}).")
+                : await confirmUpgrade(plan, cancellationToken).ConfigureAwait(false);
+        return await _sta.InvokeAsync(() =>
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            plan.CheckHeader(ModelFileVersion.Read(source));
+            var installation = Installation.Resolve(plan.Installation.Id);
+            if (installation != plan.Installation)
+                throw new McpException("The selected CSI installation changed since inspection. Retry open_model.");
+            bool copy = !StringComparer.OrdinalIgnoreCase.Equals(source, path);
+            if (plan.IsUpgrade && !copy && mode != OpenMode.ReadWrite)
+                throw new McpException("Only ReadWrite can upgrade the source model.");
+            var writer = _sessions.Values.FirstOrDefault(s => s.Mode != OpenMode.ReadOnly &&
+                StringComparer.OrdinalIgnoreCase.Equals(path, s.ModelPath));
+            if (mode != OpenMode.ReadOnly && writer != null)
+                throw new McpException($"'{path}' already has a save-capable session ({writer.Id}).");
+
+            return Launch(installation, path, mode, application =>
+            {
+                // Check the running API before it sees the file. A launcher that
+                // actually starts a different release must never convert the model.
+                CsiSession.Check(application.ApplicationStart(eUnits.kip_in_F, visible, ""), $"Start {installation.Id}");
+                var model = application.SapModel;
+                string versionText = "";
+                double versionNumber = 0;
+                CsiSession.Check(model.GetVersion(ref versionText, ref versionNumber), "Read running CSI version");
+                if (!Version.TryParse(versionText, out var running) || running.Build < 0 ||
+                    running.ToString(3) != plan.Target.ToString(3) ||
+                    (running.Revision >= 0 && installation.ExecutableVersion!.Revision >= 0 && running != installation.ExecutableVersion))
+                    throw new McpException($"Running CSI reports '{versionText}', expected {installation.ExecutableVersion}. Open cancelled.");
+                cancellationToken.ThrowIfCancellationRequested();
+                if (copy) plan.CopyForUpgrade(path);
+                // Keep the verified file stable until CSI has read it. Release this
+                // handle before any authorized save so CSI can replace the native file.
+                using (var input = File.OpenRead(path))
+                {
+                    plan.CheckHeader(ModelFileVersion.Read(input, path));
+                    CsiSession.Check(model.File.OpenFile(path), $"Open '{path}'");
+                }
+                if (plan.IsUpgrade)
+                {
+                    // Consent authorizes this first save on the chosen path, even for a read-only copy.
+                    string active = model.GetModelFilename(true);
+                    if (!Path.IsPathFullyQualified(active) || !StringComparer.OrdinalIgnoreCase.Equals(Path.GetFullPath(active), path))
+                        throw new McpException($"Expected '{path}' before upgrading, but CSI reports '{active}'.");
+                    CsiSession.Check(model.File.Save(path), $"Save upgraded model '{path}'");
+                    var saved = ModelFileVersion.Read(path);
+                    var expected = installation.ExecutableVersion!;
+                    if (saved.Product != header.Product || saved.SavedWithVersion.ToString(3) != expected.ToString(3) ||
+                        (saved.SavedWithVersion.Revision >= 0 && saved.SavedWithVersion != expected))
+                        throw new McpException($"CSI saved '{path}' with {saved.SavedWithVersion}; expected {expected}.");
+                }
+            }, justSaved: plan.IsUpgrade);
+        });
+    }
+
+    public Task<Guid> CreateAsync(string installationId, string modelPath, ModelTemplate template, eUnits units, bool visible) =>
+        _sta.InvokeAsync(() =>
+        {
+            var installation = Installation.Resolve(installationId);
+            if (!Enum.IsDefined(units)) throw new McpException("Unknown CSI unit system.");
+            if (template is null) throw new McpException("Supply a template with a type.");
+            template.CheckProduct(installation.Product);
+            if (!Path.IsPathFullyQualified(modelPath))
+                throw new McpException("Supply the absolute path for the new model.");
+            string path = Path.GetFullPath(modelPath);
+            if (!Path.GetExtension(path).Equals(installation.Extension, StringComparison.OrdinalIgnoreCase))
+                throw new McpException($"Expected a {installation.Extension} model path for {installation.Id}.");
+            if (Path.Exists(path) || _sessions.Values.Any(s => StringComparer.OrdinalIgnoreCase.Equals(s.ModelPath, path)))
+                throw new McpException($"The destination already exists or is open: '{path}'.");
+            if (!Directory.Exists(Path.GetDirectoryName(path))) throw new McpException($"The destination directory must exist: '{path}'.");
+
+            return Launch(installation, path, OpenMode.ReadWrite, application =>
+            {
+                CsiSession.Check(application.ApplicationStart(units, visible, ""), $"Start {installation.Id}");
+                var model = application.SapModel;
+                // InitializeNewModel clears the current model. Always use the handle from our new launch.
+                CsiSession.Check(model.InitializeNewModel(units), "Initialize model");
+                CsiSession.Check(template.Create(model.File), $"Create {template.GetType().Name}");
+                SaveNew(model.File, path);
+            }, justSaved: true);
+        });
+
+    internal static void SaveNew(cFile file, string path)
+    {
+        // CSI Save has no exclusive-create option. Claim the final filename atomically before
+        // handing it to CSI so two MCP processes cannot overwrite each other's first save.
+        using (new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
+        var output = new FileInfo(path);
+        try
+        {
+            CsiSession.Check(file.Save(path), $"Save new model to '{path}'");
+            if (output.Length == 0) throw new McpException($"CSI left the new model empty: '{path}'.");
+        }
+        catch
+        {
+            // Remove our empty reservation. Keep any nonempty CSI output available for recovery.
+            output.Refresh();
+            if (output.Exists && output.Length == 0) output.Delete();
+            throw;
+        }
+    }
+
+    private Guid Launch(Installation installation, string path, OpenMode mode, Action<cOAPI> loadModel, bool justSaved = false)
+    {
+        // Use our own API handle. The globally active object can belong to another engineer.
+        var priorPids = ProductPids(installation.Product);
+        cHelper helper = new Helper();
+        cOAPI? application = null;
+        try
+        {
+            application = helper.CreateObject(installation.Executable)
+                ?? throw new McpException($"CSI could not launch {installation.Executable}.");
+            // Snapshot before loading. Ambiguous PIDs disable screenshots and dialog automation.
+            var launched = ProductPids(installation.Product).Except(priorPids).ToArray();
+            loadModel(application);
+            if (launched.Length == 0) launched = ProductPids(installation.Product).Except(priorPids).ToArray();
+            var session = new CsiSession(application, installation, path, mode, launched.Length == 1 ? launched[0] : 0);
+            session.CheckModelPath(allowEtabsTextBackup: justSaved);
+            _sessions.Add(session.Id, session);
+            return session.Id;
+        }
+        catch (Exception failure)
+        {
+            try { if (application != null) CsiSession.Check(application.ApplicationExit(false), "Close failed session"); }
+            catch (Exception ex) { Console.Error.WriteLine(ex.Message); }
+            throw new McpException($"{installation.Id} '{path}': {failure.Message}", failure);
+        }
+    }
+
+    private static HashSet<int> ProductPids(string name)
+    {
+        var pids = new HashSet<int>();
+        foreach (var process in Process.GetProcessesByName(name))
+        {
+            using (process) pids.Add(process.Id);
+        }
+        return pids;
+    }
+
+    private CsiSession Get(Guid id) => _sessions.TryGetValue(id, out var session)
+        ? session : throw new McpException($"Unknown or closed session {id}.");
+
+    // The registry identifies the model this server opened without attaching to an active desktop window.
+    public Task<SessionInfo[]> ListAsync() => _sta.InvokeAsync(() =>
+        _sessions.Values.Select(s => new SessionInfo(s.Id, s.ModelPath, s.InstallationId, s.Product, s.Mode,
+            s.ProcessId == 0 ? null : s.ProcessId)).ToArray());
+
+    internal Task<T> InvokeAsync<T>(Guid sessionId, Func<CsiSession, T> action) => _sta.InvokeAsync(() =>
+    {
+        var session = Get(sessionId);
+        session.CheckModelPath();
+        return action(session);
+    });
+
+    public Task CloseAsync(Guid sessionId) => _sta.InvokeAsync(() =>
+    {
+        Get(sessionId).Close();
+        return _sessions.Remove(sessionId);
+    });
+
+    public void Dispose()
+    {
+        try
+        {
+            _sta.InvokeAsync(() =>
+            {
+                foreach (var session in _sessions.Values)
+                {
+                    try { session.Close(); }
+                    catch (Exception ex)
+                    {
+                        Console.Error.WriteLine($"Could not close {session.ModelPath}: {ex.Message}");
+                        try { session.ShowForRecovery(); } catch (Exception showError) { Console.Error.WriteLine(showError.Message); }
+                    }
+                }
+                return true;
+            }).GetAwaiter().GetResult();
+        }
+        finally { _sta.Dispose(); }
+    }
+}

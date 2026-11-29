@@ -1,0 +1,253 @@
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using CSiAPIv1;
+using ModelContextProtocol;
+
+namespace CsiMcp;
+
+internal static class CsiTableExchange
+{
+    private sealed record PendingTable(string Key, string Path, int Version, TableData Data, TableField[] Fields);
+
+    public static TableExport[] ReadDatabase(CsiSession session, string directory, string[] tableKeys, TableReadMode mode, ResultOptions? options = null)
+    {
+        if (!Enum.IsDefined(mode)) throw new McpException("Unknown table read mode.");
+        bool editing = mode == TableReadMode.ForEditing;
+        if (editing) session.RequireEditAccess();
+        if (editing && options?.Active == true) throw new McpException("Result filters apply to Display exports only.");
+        if ((options?.ValueFields != null || options?.LocationFields != null) && options.Envelope is not (ResultEnvelope.AcrossCases or ResultEnvelope.ByCase))
+            throw new McpException("valueFields and locationFields require a ByCase or AcrossCases envelope.");
+        ValidateSelection(session, tableKeys, editing);
+        if (options?.Active == true)
+            return ResultDisplay.WithSettings(session, options, () => ExportFiles(session, directory, tableKeys, false, options));
+        return ExportFiles(session, directory, tableKeys, editing, null);
+    }
+
+    private static TableExport[] ExportFiles(CsiSession session, string directory, string[] tableKeys, bool editing, ResultOptions? options)
+    {
+        string folder = Directory.CreateDirectory(Path.GetFullPath(directory)).FullName;
+        var exports = new List<TableExport>();
+        foreach (string key in tableKeys)
+        {
+            var fields = TableCatalog.GetLiveFields(session, key);
+            string[] groups = options?.Groups is { } chosen && !chosen.Contains("All", StringComparer.OrdinalIgnoreCase)
+                ? chosen.Distinct().ToArray() : [""];
+            var table = ExportFromCsi(session, key, fields, editing, out int version, groups[0]);
+            foreach (string group in groups.Skip(1))
+                table = ResultEnvelopeTable.Union(table, ExportFromCsi(session, key, fields, false, out _, group));
+            if (options != null && (options.Cases != null || options.Combos != null))
+            {
+                int caseColumn = Array.IndexOf(table.FieldKeys, "OutputCase");
+                if (caseColumn < 0) throw new McpException($"'{key}' has no OutputCase field to verify the requested case/combination selection.");
+                var requested = (options.Cases ?? []).Concat(options.Combos ?? []).ToHashSet(StringComparer.Ordinal);
+                for (int row = 0; row < table.RowCount; row++)
+                {
+                    string actual = table.Cells[row * table.FieldKeys.Length + caseColumn];
+                    if (!requested.Contains(actual)) throw new McpException($"CSI returned unrequested output case '{actual}' in '{key}'.");
+                }
+            }
+            if (options?.Envelope is ResultEnvelope.ByCase or ResultEnvelope.AcrossCases)
+                table = ResultEnvelopeTable.Reduce(key, table, options);
+            string path = CsvPath(folder, session, key);
+            string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                using (var writer = new StreamWriter(temp, false, new UTF8Encoding(false)))
+                    TableFileCodec.WriteCsv(writer, table);
+                var snapshot = editing ? new EditSnapshot(session.Id, path, key, version, table.FieldKeys,
+                    session.GetPresentUnits(), Baseline(table)) : null;
+                File.Move(temp, path, true);
+                session.ForgetExport(path);
+                if (snapshot != null) session.RememberExport(snapshot);
+                exports.Add(new(key, path, table.RowCount));
+            }
+            finally { File.Delete(temp); }
+        }
+        return exports.ToArray();
+    }
+
+    public static TableApplyResult ApplyDatabase(CsiSession session, string directory, string[] tableKeys)
+    {
+        session.RequireEditAccess();
+        ValidateSelection(session, tableKeys, true);
+        string folder = Path.GetFullPath(directory);
+        var units = session.GetPresentUnits();
+        var pending = new List<PendingTable>();
+        // Finish validation of the entire batch before placing a single row in CSI's edit buffer.
+        foreach (string key in tableKeys)
+        {
+            string path = CsvPath(folder, session, key);
+            var snapshot = session.GetEditSnapshot(path, key);
+            var fields = TableCatalog.GetLiveFields(session, key);
+            var current = ExportFromCsi(session, key, fields, true, out int version);
+            if (snapshot.TableVersion != version || snapshot.PresentUnits != units || snapshot.BaselineHash != Baseline(current))
+                throw new McpException($"'{key}' or its units changed in CSI. Export it again before applying edits.");
+            using var file = File.OpenText(path);
+            pending.Add(new(key, path, version, TableFileCodec.ReadCsv(key, file, snapshot.FieldKeys), fields));
+        }
+
+        string logPath = Path.Combine(folder, $"csi-import-{Guid.NewGuid():N}.log");
+        using var logFile = new StreamWriter(logPath);
+        var db = session.SapModel.DatabaseTables;
+        int fatal = 0, errors = 0, warnings = 0, info = 0, code;
+        string log = "";
+        // ApplyEditedTables consumes a process-wide staging list. Clear residual staging
+        // from a failed prior call before building this batch in our owned instance.
+        CsiSession.Check(db.CancelTableEditing(), "Clear staged table edits");
+        try
+        {
+            foreach (var item in pending)
+            {
+                int version = item.Version;
+                var keys = item.Data.FieldKeys;
+                var cells = item.Data.Cells;
+                CsiSession.Check(db.SetTableForEditingArray(item.Key, ref version, ref keys, item.Data.RowCount,
+                    ref cells), $"Stage {item.Key}");
+            }
+        }
+        catch (Exception ex)
+        {
+            logFile.WriteLine(ex.Message);
+            CsiSession.Check(db.CancelTableEditing(), $"Clear staging after {ex.Message}");
+            throw;
+        }
+        // Once apply begins, a retry needs a fresh export even if the RPC reply is lost.
+        foreach (var item in pending) session.ForgetExport(item.Path);
+        Exception? applyFailure = null;
+        try { code = db.ApplyEditedTables(true, ref fatal, ref errors, ref warnings, ref info, ref log); }
+        catch (Exception ex)
+        {
+            applyFailure = ex;
+            code = -1;
+            logFile.WriteLine($"CSI did not return an apply result: {ex.Message}");
+        }
+        logFile.WriteLine(log);
+        var verified = new List<string>();
+        var unverified = new List<string>();
+        foreach (var item in pending)
+        {
+            try
+            {
+                var actual = ExportFromCsi(session, item.Key, item.Fields, true, out _);
+                if (Matches(item.Data, actual, item.Fields))
+                {
+                    verified.Add(item.Key);
+                    continue;
+                }
+                logFile.WriteLine($"Read-back differs for '{item.Key}'.");
+            }
+            catch (Exception ex) { logFile.WriteLine($"Read-back failed for '{item.Key}': {ex.Message}"); }
+            unverified.Add(item.Key);
+        }
+        if (applyFailure != null)
+            throw new McpException($"CSI apply was interrupted. Verified {verified.Count} of {pending.Count} tables. See {logPath} before retrying.", applyFailure);
+        return new(code, fatal, errors, warnings, info, logPath, verified.ToArray(), unverified.ToArray());
+    }
+
+    private static void ValidateSelection(CsiSession session, string[] keys, bool editing)
+    {
+        if (keys.Length == 0 || keys.Any(string.IsNullOrWhiteSpace) || keys.Distinct(StringComparer.OrdinalIgnoreCase).Count() != keys.Length)
+            throw new McpException("Supply a non-empty list of distinct table keys.");
+        int count = 0;
+        string[] available = [], names = [];
+        int[] importTypes = [];
+        bool[] empty = [];
+        CsiSession.Check(session.SapModel.DatabaseTables.GetAllTables(ref count, ref available, ref names, ref importTypes,
+            ref empty), "List model tables");
+        bool locked = editing && session.SapModel.GetModelIsLocked();
+        foreach (string key in keys)
+        {
+            int i = Array.IndexOf(available, key);
+            if (i < 0) throw new McpException($"Unknown model table '{key}'. Use its exact table key.");
+            // CSI import type 2 requires an unlocked model. Type 3 permits both lock states.
+            if (editing && !(importTypes[i] == 3 || (importTypes[i] == 2 && !locked)))
+                throw new McpException($"'{key}' cannot be interactively edited (import type {importTypes[i]}, locked={locked}).");
+        }
+    }
+
+    private static TableData ExportFromCsi(CsiSession session, string key, TableField[] fields, bool editing, out int version, string group = "")
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"csi-{Guid.NewGuid():N}.tsv");
+        try
+        {
+            version = 0;
+            var db = session.SapModel.DatabaseTables;
+            string[] allFields = [""];
+            int code = editing ? db.GetTableForEditingCSVFile(key, "", ref version, path, "\t")
+                : db.GetTableForDisplayCSVFile(key, ref allFields, group, ref version, path, "\t");
+            CsiSession.Check(code, $"Export {key}");
+            if (!File.Exists(path) || new FileInfo(path).Length == 0)
+            {
+                if (editing) throw new McpException($"CSI did not supply an editing header for '{key}'.");
+                return new(fields.Select(f => f.FieldKey).ToArray(), 0, []);
+            }
+            using var reader = File.OpenText(path);
+            return TableFileCodec.ReadCsiTabExport(key, reader, fields);
+        }
+        finally { File.Delete(path); }
+    }
+
+    // Session-specific names prevent a second open model from overwriting a live editing export.
+    private static string CsvPath(string directory, CsiSession session, string key) =>
+        Path.Combine(directory, $"{Uri.EscapeDataString(key)}.{session.Id:N}.csv");
+
+    private static string Baseline(TableData table)
+    {
+        using var hash = SHA256.Create();
+        using var stream = new CryptoStream(Stream.Null, hash, CryptoStreamMode.Write);
+        using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
+        // Length-prefixed strings distinguish ["ab","c"] from ["a","bc"], including empty cells.
+        writer.Write(table.RowCount);
+        writer.Write(table.FieldKeys.Length);
+        foreach (string key in table.FieldKeys) writer.Write(key);
+        foreach (string cell in table.Cells) writer.Write(cell);
+        writer.Flush();
+        stream.FlushFinalBlock();
+        return Convert.ToHexString(hash.Hash!);
+    }
+
+    internal static bool Matches(TableData expected, TableData actual, TableField[] fields)
+    {
+        if (expected.RowCount != actual.RowCount || !expected.FieldKeys.SequenceEqual(actual.FieldKeys)) return false;
+        int width = expected.FieldKeys.Length;
+        var measured = expected.FieldKeys.Select(key => fields.Any(f => f.FieldKey == key && !string.IsNullOrWhiteSpace(f.Units))).ToArray();
+        // Reorder only when CSI provides a unique row identifier. In other tables row order
+        // can carry meaning (for example, points defining a curve).
+        int id = Array.FindIndex(expected.FieldKeys, key => key is "GUID" or "UniqueName");
+        var byId = new Dictionary<string, int>(StringComparer.Ordinal);
+        if (id >= 0)
+        {
+            for (int row = 0; row < actual.RowCount; row++)
+            {
+                string value = actual.Cells[row * width + id];
+                if (value.Length == 0 || !byId.TryAdd(value, row)) { byId.Clear(); break; }
+            }
+        }
+        for (int row = 0; row < expected.RowCount; row++)
+        {
+            int other = row;
+            if (byId.Count > 0 && !byId.Remove(expected.Cells[row * width + id], out other)) return false;
+            for (int col = 0; col < width; col++)
+            {
+                string left = expected.Cells[row * width + col], right = actual.Cells[other * width + col];
+                if (left == right) continue;
+                // Model labels such as 001 are strings. Only unit-bearing columns get numeric comparison.
+                if (!measured[col] || !SameDecimalText(left, right))
+                    return false;
+            }
+        }
+        return true;
+    }
+
+    private static bool SameDecimalText(string left, string right)
+    {
+        const NumberStyles style = NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint;
+        if (!decimal.TryParse(left, style, CultureInfo.InvariantCulture, out _) ||
+            !decimal.TryParse(right, style, CultureInfo.InvariantCulture, out _)) return false;
+        // Compare digits after trimming only fractional padding. Parsing values for equality
+        // can round distinct, very small values to zero and falsely verify a changed result.
+        static string TrimPadding(string value) => value.Contains('.') ? value.TrimEnd('0').TrimEnd('.') : value;
+        return TrimPadding(left) == TrimPadding(right);
+    }
+}

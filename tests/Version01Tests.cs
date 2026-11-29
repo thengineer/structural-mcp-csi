@@ -1,0 +1,198 @@
+using CSiAPIv1;
+using ModelContextProtocol;
+using Moq;
+using Xunit;
+
+namespace CsiMcp.Tests;
+
+public class Version01Tests
+{
+    [Fact]
+    public void SlabStoriesDefaultToAllAndMatchExactDialogNames()
+    {
+        string[] eligible = ["Roof", "Level 2", "Base"];
+        Assert.Equal(new[] { true, true, true }, SlabStoryDialog.MatchStories(null, eligible));
+        Assert.Equal(new[] { true, false, true }, SlabStoryDialog.MatchStories(["Base", "Roof"], eligible));
+        Assert.Throws<McpException>(() => SlabStoryDialog.MatchStories(["roof"], eligible));
+    }
+
+    [Theory]
+    [InlineData(null, "Roof,Level 2,Base")]
+    [InlineData("Base", "Base")]
+    public void SlabPickerConfirmsExactlyTheRequestedStories(string? story, string expected)
+    {
+        // Exercise the actual cross-thread WinForms messages without opening a licensed product.
+        string? selected = null;
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                using var dialog = new System.Windows.Forms.Form { Text = "Select Stories for Slab Design", ShowInTaskbar = false };
+                using var list = new System.Windows.Forms.ListBox { SelectionMode = System.Windows.Forms.SelectionMode.MultiExtended };
+                list.Items.AddRange(["Roof", "Level 2", "Base"]);
+                using var ok = new System.Windows.Forms.Button { Text = "OK", DialogResult = System.Windows.Forms.DialogResult.OK };
+                using var cancel = new System.Windows.Forms.Button { Text = "Cancel", DialogResult = System.Windows.Forms.DialogResult.Cancel };
+                dialog.Controls.AddRange([list, ok, cancel]);
+                using var timeout = new System.Windows.Forms.Timer { Interval = 5000 };
+                timeout.Tick += (_, _) => dialog.Close();
+                timeout.Start();
+                list.SetSelected(1, true);
+                using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(6));
+                var picker = Task.Run(() => SlabStoryDialog.Choose(Environment.ProcessId, story == null ? null : [story], stop.Token));
+                Assert.Equal(System.Windows.Forms.DialogResult.OK, dialog.ShowDialog());
+                Assert.Equal(new[] { "Level 2" }, picker.GetAwaiter().GetResult());
+                selected = string.Join(",", list.SelectedItems.Cast<string>());
+            }
+            catch (Exception ex) { failure = ex; }
+        }) { IsBackground = true };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        Assert.True(thread.Join(TimeSpan.FromSeconds(10)));
+        Assert.Null(failure);
+        Assert.Equal(expected, selected);
+    }
+
+    [Fact]
+    public void DesignRejectsInapplicableOrEmptyStoryInputBeforeStartingAnyProcedure()
+    {
+        var model = new Mock<cSapModel>(MockBehavior.Strict);
+        var app = new Mock<cOAPI>();
+        app.SetupGet(a => a.SapModel).Returns(model.Object);
+        var session = new CsiSession(app.Object, new("etabs-23", "", "ETABS", ".edb"), "", OpenMode.ReadWrite, 1);
+        Assert.Throws<McpException>(() => DesignRunner.Run(session, ["steel"], ["Roof"]));
+        Assert.Throws<McpException>(() => DesignRunner.Run(session, ["all"], []));
+        Assert.Throws<McpException>(() => DesignRunner.Run(session, ["concrete-slab"], ["Roof", "Roof"]));
+        model.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public void EtabsBackupAliasRequiresAnOwnedSlabRunAndTheNativeModelIdentity()
+    {
+        string path = Path.GetFullPath("floor.edb");
+        var model = new Mock<cSapModel>();
+        var app = new Mock<cOAPI>();
+        app.SetupGet(a => a.SapModel).Returns(model.Object);
+        model.Setup(m => m.GetModelFilename(true)).Returns(Path.ChangeExtension(path, ".$et"));
+        model.Setup(m => m.GetModelFilename(false)).Returns("floor.EDB");
+        model.Setup(m => m.GetModelFilepath()).Returns(Path.GetDirectoryName(path)! + Path.DirectorySeparatorChar);
+        var session = new CsiSession(app.Object, new("etabs-23", "", "ETABS", ".edb"), path, OpenMode.ReadWrite, 1);
+        Assert.Throws<McpException>(() => session.CheckModelPath());
+        session.CheckModelPath(allowEtabsTextBackup: true);
+        session.CheckModelPath();
+        model.Setup(m => m.GetModelFilename(false)).Returns("other.edb");
+        Assert.Throws<McpException>(() => session.CheckModelPath());
+    }
+
+    [Fact]
+    public void AllDesignsReportsUnavailableEtabsShearWallAndSkipsSlabsOnAFrameOnlyModel()
+    {
+        string path = Path.GetFullPath("frame.edb");
+        var model = new Mock<cSapModel> { DefaultValue = DefaultValue.Mock };
+        model.Setup(m => m.GetModelFilename(true)).Returns(path);
+        var app = new Mock<cOAPI>();
+        app.SetupGet(a => a.SapModel).Returns(model.Object);
+        var session = new CsiSession(app.Object, new("etabs-23", "", "ETABS", ".edb"), path, OpenMode.ReadWrite, 0);
+        var outcomes = DesignRunner.Run(session, ["all"]);
+        Assert.Contains(outcomes, o => o.Type == "shear-wall" && o.Status == "Unavailable");
+        Assert.Contains(outcomes, o => o.Type == "concrete-slab" && o.Status == "NotApplicable");
+        Assert.Contains(outcomes, o => o.Type == "steel" && o.Status == "NoResults");
+    }
+
+    [Theory]
+    [InlineData("inch", .0254)]
+    [InlineData("ft", .3048)]
+    [InlineData("micron", .000001)]
+    [InlineData("mm", .001)]
+    [InlineData("cm", .01)]
+    [InlineData("m", 1)]
+    public void GeometryUnitsAndOptionalInputs(string unit, double metre)
+    {
+        var g = GeometryFile.Read(new StringReader($"[units]\n{unit}\n[nodes]\n0\t1\t2\t\"_\"\t_\n" +
+            "[frames]\n1\t@1\t_\tSection A\t000011\n@_\t@J1\tF\tSection A\t_\t000001\n"));
+        Assert.Equal(metre, GeometryFile.Metres(g.Unit));
+        Assert.Equal("_", g.Nodes[0].Name);
+        Assert.Null(g.Nodes[0].Restraints);
+        Assert.Equal("", g.Frames[0].Name);
+        Assert.Equal(g.Frames[0].Start, g.Frames[0].End);
+        Assert.Equal("@1", g.Frames[0].J);
+        Assert.Null(g.Frames[1].Start);
+        Assert.Equal("000001", g.Frames[1].End);
+        Assert.Throws<McpException>(() => g.LocalIndex("2"));
+        Assert.Equal("\"_\"", GeometryFile.EncodeName("_"));
+    }
+
+    [Theory]
+    [InlineData("[units]\nyd\n[nodes]\n0\t0\t0\t_\t_")]
+    [InlineData("[units]\nft\n[nodes]\nNaN\t0\t0\t_\t_")]
+    [InlineData("[units]\nft\n[nodes]\n0\t0\t0\t\t_")]
+    [InlineData("[units]\nft\n[areas]\n_\tS\t1\t2")]
+    [InlineData("[units]\nft\n[frames]\n1\t2\tF\tS\t01001")]
+    public void InvalidGeometryIsRejected(string input) =>
+        Assert.Throws<McpException>(() => GeometryFile.Read(new StringReader(input)));
+
+    [Fact]
+    public void AcrossCaseExtremaKeepTheirOwnStepAndStation()
+    {
+        var table = new TableData(["Frame","Station","OutputCase","StepNum","P","M2"], 4, [
+            "1","0","A","2","-7","30", "1","0","A","3","4","11",
+            "1","0","B","9","-8","12", "1","1","B","9","2","0"]);
+        var options = new ResultOptions(null,null,null,ResultEnvelope.AcrossCases,null,null);
+        var summary = ResultEnvelopeTable.Reduce("Element Forces - Frames",table,options);
+        Assert.Equal(8,summary.RowCount);
+        Assert.Equal(new[] {"Frame","Station","Field","Extreme","Value","GoverningOutputCase","GoverningStepNum"},summary.FieldKeys);
+        var records = summary.Cells.Chunk(summary.FieldKeys.Length).Select(r => string.Join("|",r)).ToArray();
+        Assert.Contains("1|0|P|Min|-8|B|9",records);
+        Assert.Contains("1|0|P|Max|4|A|3",records);
+        Assert.Contains("1|0|M2|Max|30|A|2",records);
+        Assert.Contains("1|1|P|Min|2|B|9",records);
+        Assert.Equal(12,ResultEnvelopeTable.Reduce("Element Forces - Frames",table,options with {Envelope=ResultEnvelope.ByCase}).RowCount);
+    }
+
+    [Fact]
+    public void OverlappingGroupUnionPreservesRepeatedPhysicalRows()
+    {
+        var a = new TableData(["P"],3,["1","1","2"]);
+        var b = new TableData(["P"],4,["1","2","2","3"]);
+        Assert.Equal(new[] {"1","1","2","2","3"},ResultEnvelopeTable.Union(a,b).Cells);
+    }
+
+    [Fact]
+    public void GenericEnvelopeRequiresExplicitFieldRoles()
+    {
+        var custom = new TableData(["OutputCase","Index","Value"],2,["X","1","45", "Y","1","-12"]);
+        var options = new ResultOptions(null,null,null,ResultEnvelope.AcrossCases,null,null);
+        Assert.Throws<McpException>(() => ResultEnvelopeTable.Reduce("Custom",custom,options));
+        Assert.Equal(2,ResultEnvelopeTable.Reduce("Custom",custom,options with {ValueFields=["Value"],LocationFields=["Index"]}).RowCount);
+    }
+
+    private delegate int Get(ref int count, ref string[] keys);
+    private delegate int Set(ref string[] keys);
+
+    [Fact]
+    public void FailedDisplayReadRestoresBothSelections()
+    {
+        var db = new Mock<cDatabaseTables>();
+        string[] cases = ["A"], combos = ["C"];
+        db.Setup(d=>d.GetLoadCasesSelectedForDisplay(ref It.Ref<int>.IsAny,ref It.Ref<string[]>.IsAny))
+            .Returns((Get)((ref int n,ref string[] v)=>{v=cases; n=v.Length; return 0;}));
+        db.Setup(d=>d.GetLoadCombinationsSelectedForDisplay(ref It.Ref<int>.IsAny,ref It.Ref<string[]>.IsAny))
+            .Returns((Get)((ref int n,ref string[] v)=>{v=combos; n=v.Length; return 0;}));
+        db.Setup(d=>d.SetLoadCasesSelectedForDisplay(ref It.Ref<string[]>.IsAny))
+            .Returns((Set)((ref string[] v)=>{cases=v;return 0;}));
+        db.Setup(d=>d.SetLoadCombinationsSelectedForDisplay(ref It.Ref<string[]>.IsAny))
+            .Returns((Set)((ref string[] v)=>{combos=v;return 0;}));
+        var model = new Mock<cSapModel>();
+        model.SetupGet(m=>m.DatabaseTables).Returns(db.Object);
+        var app = new Mock<cOAPI>();
+        app.SetupGet(a=>a.SapModel).Returns(model.Object);
+        var session = new CsiSession(app.Object,new("etabs-23","","ETABS",".edb"),"",OpenMode.ReadOnly,0);
+        Assert.Throws<IOException>(()=>ResultDisplay.WithSettings<int>(session,new([],[],null,null,null,null),()=>{
+            Assert.Equal(new[] {""},cases);
+            Assert.Equal(new[] {""},combos);
+            throw new IOException("read failed");
+        }));
+        Assert.Equal(new[] {"A"},cases);
+        Assert.Equal(new[] {"C"},combos);
+    }
+}

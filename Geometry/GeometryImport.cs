@@ -1,0 +1,200 @@
+using System.Globalization;
+using System.Text;
+using CSiAPIv1;
+using ModelContextProtocol;
+using static CsiMcp.CsiSession;
+
+namespace CsiMcp;
+
+internal static class GeometryImport
+{
+    private delegate int GetNames(ref int count, ref string[] names);
+
+    private static HashSet<string> ObjectNames(GetNames get, string kind)
+    {
+        int count = 0;
+        string[] names = [];
+        Check(get(ref count, ref names), $"List existing {kind}");
+        // Some products return a null COM array for an empty object collection.
+        return count == 0 ? new(StringComparer.OrdinalIgnoreCase) : names.Take(count).ToHashSet(StringComparer.OrdinalIgnoreCase);
+    }
+
+    public static string Add(CsiSession session, string path)
+    {
+        session.RequireEditAccess();
+        var model = session.SapModel;
+        if (model.GetModelIsLocked()) throw new McpException("Geometry requires an unlocked model.");
+        string source = Path.GetFullPath(path);
+        GeometryFile file;
+        using (var input = new StreamReader(source, new UTF8Encoding(false, true))) file = GeometryFile.Read(input);
+
+        var points = model.PointObj;
+        var frames = model.FrameObj;
+        var areas = model.AreaObj;
+        int count = 0;
+        string[] names = [];
+        var existing = ObjectNames(points.GetNameList, "points");
+        var pointNames = new HashSet<string>(existing, StringComparer.OrdinalIgnoreCase);
+        var frameNames = file.Frames.Count > 0 ? ObjectNames(frames.GetNameList, "frames") : [];
+        var areaNames = file.Areas.Count > 0 ? ObjectNames(areas.GetNameList, "areas") : [];
+        ValidateRequestedNames(file.Nodes.Select(row => row.Name), existing, "point");
+        ValidateRequestedNames(file.Frames.Select(row => row.Name), frameNames, "frame");
+        ValidateRequestedNames(file.Areas.Select(row => row.Name), areaNames, "area");
+        string ValidatePoint(string reference)
+        {
+            if (!reference.StartsWith('@')) return (file.LocalIndex(reference) + 1).ToString(CultureInfo.InvariantCulture);
+            if (!existing.TryGetValue(reference[1..], out string? actual)) throw new McpException($"Unknown existing point '{reference}'.");
+            return "@" + actual;
+        }
+        if (file.Frames.Count > 0)
+        {
+            Check(model.PropFrame.GetNameList(ref count, ref names), "List frame sections");
+            var sections = (names ?? []).Take(count).ToHashSet(StringComparer.Ordinal);
+            foreach (var row in file.Frames)
+            {
+                if (!sections.Contains(row.Section)) throw new McpException($"Unknown frame section '{row.Section}'.");
+                if (ValidatePoint(row.I) == ValidatePoint(row.J)) throw new McpException("Frame endpoints must be distinct.");
+            }
+        }
+        if (file.Areas.Count > 0)
+        {
+            Check(model.PropArea.GetNameList(ref count, ref names), "List area sections");
+            var sections = (names ?? []).Take(count).ToHashSet(StringComparer.Ordinal);
+            foreach (var row in file.Areas)
+            {
+                if (!sections.Contains(row.Section)) throw new McpException($"Unknown area section '{row.Section}'.");
+                if (row.Points.Select(ValidatePoint).Distinct().Count() != row.Points.Length)
+                    throw new McpException("Area perimeter contains a repeated point.");
+            }
+        }
+
+        eForce force = default; eLength length = default; eTemperature temperature = default;
+        Check(model.GetPresentUnits_2(ref force, ref length, ref temperature), "Read model units");
+        // Convert lengths locally so other sessions and unit-dependent design data are unaffected.
+        double scale = GeometryFile.Metres(file.Unit) / GeometryFile.Metres(length.ToString());
+        double Coordinate(double value) => double.IsFinite(value * scale) ? value * scale : throw new McpException("Coordinate exceeds model units range.");
+        foreach (var node in file.Nodes) { Coordinate(node.X); Coordinate(node.Y); Coordinate(node.Z); }
+
+        var local = new List<string>();
+        string Point(string reference) => reference.StartsWith('@') ? ValidatePoint(reference)[1..] : local[file.LocalIndex(reference)];
+        var undo = new Stack<(string Name, Func<int> Delete)>();
+        string output = Path.Combine(Path.GetDirectoryName(source)!, $"{Path.GetFileNameWithoutExtension(source)}.resolved.{Guid.NewGuid():N}.tsv");
+        string stage = output + ".tmp";
+        try
+        {
+            using (var writer = new StreamWriter(new FileStream(stage, FileMode.CreateNew, FileAccess.Write), new UTF8Encoding(false)))
+            {
+                writer.WriteLine("[units]");
+                writer.WriteLine(file.Unit);
+                if (file.Nodes.Count > 0) writer.WriteLine("[nodes]");
+                foreach (var row in file.Nodes)
+                {
+                    string name = "";
+                    Check(points.AddCartesian(Coordinate(row.X), Coordinate(row.Y), Coordinate(row.Z), ref name, row.Name, "Global", true),
+                        $"Add point {local.Count + 1}");
+                    if (name.Length == 0 || !pointNames.Add(name))
+                        throw new McpException("CSI did not return a distinct new point.");
+                    local.Add(name);
+                    undo.Push((name, () => points.DeleteSpecialPoint(name)));
+                    VerifyName(row.Name, name);
+                    if (row.Restraints != null)
+                    {
+                        var mask = Bits(row.Restraints);
+                        Check(points.SetRestraint(name, ref mask), $"Set restraints on {name}");
+                    }
+                    bool[] actual = [];
+                    Check(points.GetRestraint(name, ref actual), $"Read restraints on {name}");
+                    string applied = Mask(actual, row.Restraints);
+                    double x = 0, y = 0, z = 0;
+                    Check(points.GetCoordCartesian(name, ref x, ref y, ref z, "Global"), $"Read coordinates of {name}");
+                    Write(writer, Format(x / scale), Format(y / scale), Format(z / scale), GeometryFile.EncodeName(name), applied);
+                }
+                if (file.Frames.Count > 0) writer.WriteLine("[frames]");
+                foreach (var row in file.Frames)
+                {
+                    string name = "", pi = Point(row.I), pj = Point(row.J);
+                    Check(frames.AddByPoint(pi, pj, ref name, row.Section, row.Name), $"Add frame {pi} to {pj}");
+                    if (name.Length == 0 || !frameNames.Add(name)) throw new McpException("CSI did not return a distinct new frame.");
+                    undo.Push((name, () => frames.Delete(name)));
+                    VerifyName(row.Name, name);
+                    bool[] start = [], end = [];
+                    double[] si = [], sj = [];
+                    Check(frames.GetReleases(name, ref start, ref end, ref si, ref sj), $"Read default releases on {name}");
+                    if (row.Start != null || row.End != null)
+                    {
+                        if (row.Start != null) start = Bits(row.Start);
+                        if (row.End != null) end = Bits(row.End);
+                        Check(frames.SetReleases(name, ref start, ref end, ref si, ref sj), $"Set releases on {name}");
+                        Check(frames.GetReleases(name, ref start, ref end, ref si, ref sj), $"Read releases on {name}");
+                    }
+                    string i = "", j = "", prop = "", auto = "";
+                    Check(frames.GetPoints(name, ref i, ref j), $"Read frame ends of {name}");
+                    Check(frames.GetSection(name, ref prop, ref auto), $"Read frame section of {name}");
+                    if (i != pi || j != pj || (prop != row.Section && auto != row.Section))
+                        throw new McpException($"Frame {name} failed connectivity or section read-back.");
+                    Write(writer, "@" + i, "@" + j, GeometryFile.EncodeName(name), GeometryFile.EncodeName(auto == row.Section ? auto : prop),
+                        Mask(start, row.Start), Mask(end, row.End));
+                }
+                if (file.Areas.Count > 0) writer.WriteLine("[areas]");
+                foreach (var row in file.Areas)
+                {
+                    string name = "";
+                    var perimeter = row.Points.Select(Point).ToArray();
+                    var requested = perimeter.ToArray();
+                    Check(areas.AddByPoint(perimeter.Length, ref perimeter, ref name, row.Section, row.Name), "Add area");
+                    if (name.Length == 0 || !areaNames.Add(name)) throw new McpException("CSI did not return a distinct new area.");
+                    undo.Push((name, () => areas.Delete(name)));
+                    VerifyName(row.Name, name);
+                    int n = 0; string prop = ""; string[] boundary = [];
+                    Check(areas.GetPoints(name, ref n, ref boundary), $"Read area boundary of {name}");
+                    Check(areas.GetProperty(name, ref prop), $"Read area section of {name}");
+                    if (n != requested.Length || !boundary.SequenceEqual(requested) || prop != row.Section)
+                        throw new McpException($"Area {name} failed connectivity or section read-back.");
+                    Write(writer, [GeometryFile.EncodeName(name), GeometryFile.EncodeName(prop), .. boundary.Select(p => "@" + p)]);
+                }
+            }
+            File.Move(stage, output);
+            return output;
+        }
+        catch (Exception failure)
+        {
+            // Remove dependants before their points. Never delete a point referenced with @.
+            var residual = new List<string>();
+            foreach (var item in undo)
+            {
+                try { if (item.Delete() != 0) residual.Add(item.Name); }
+                catch { residual.Add(item.Name); }
+            }
+            string detail = residual.Count > 0 ? $" CSI could not remove: {string.Join(", ", residual)}." : "";
+            throw new McpException($"Geometry import failed: {failure.Message}.{detail}", failure);
+        }
+        finally { if (File.Exists(stage)) File.Delete(stage); }
+    }
+
+    private static void ValidateRequestedNames(IEnumerable<string> requested, HashSet<string> existing, string kind)
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string name in requested.Where(name => name.Length > 0))
+            if (existing.Contains(name) || !seen.Add(name)) throw new McpException($"Duplicate {kind} name '{name}'.");
+    }
+
+    private static void VerifyName(string requested, string actual)
+    {
+        if (requested.Length > 0 && requested != actual)
+            throw new McpException($"CSI assigned '{actual}' to an object requested as '{requested}'.");
+    }
+
+    private static bool[] Bits(string mask) => mask.Select(x => x == '1').ToArray();
+    private static string Mask(bool[] bits, string? requested)
+    {
+        string actual = new(bits.Select(x => x ? '1' : '0').ToArray());
+        if (actual.Length != 6 || (requested != null && requested != actual)) throw new McpException($"CSI mask read-back was '{actual}', requested '{requested}'.");
+        return actual;
+    }
+    private static string Format(double value) => value.ToString("R", CultureInfo.InvariantCulture);
+    private static void Write(TextWriter writer, params string[] values)
+    {
+        if (values.Any(v => v.IndexOfAny(['\r', '\n', '\t']) >= 0)) throw new McpException("CSI returned a name containing a field separator.");
+        writer.WriteLine(string.Join('\t', values));
+    }
+}

@@ -1,0 +1,116 @@
+using CSiAPIv1;
+using ModelContextProtocol;
+using Moq;
+using Xunit;
+
+namespace CsiMcp.Tests;
+
+public class TableExchangeTests : IDisposable
+{
+    private delegate int ListTables(ref int count, ref string[] keys, ref string[] names, ref int[] types, ref bool[] empty);
+    private delegate int ListFields(string key, ref int version, ref int count, ref string[] keys, ref string[] names,
+        ref string[] descriptions, ref string[] units, ref bool[] editable);
+    private delegate int Export(string key, string group, ref int version, string path, string separator);
+    private delegate int Stage(string key, ref int version, ref string[] fields, int rows, ref string[] cells);
+
+    private readonly DirectoryInfo _folder = Directory.CreateTempSubdirectory("csi-mcp-tests-");
+    private readonly Dictionary<string, string> _live = new() { ["First"] = "A,1", ["Second"] = "B" };
+    private readonly Dictionary<string, string> _staged = [];
+    private readonly Mock<cSapModel> _model = new();
+    private readonly CsiSession _session;
+    private int _applies;
+
+    public TableExchangeTests()
+    {
+        var app = new Mock<cOAPI>();
+        var db = new Mock<cDatabaseTables>();
+        app.SetupGet(a => a.SapModel).Returns(_model.Object);
+        _model.SetupGet(m => m.DatabaseTables).Returns(db.Object);
+        _session = new(app.Object, new("test", "", "", ""), "", OpenMode.ReadWrite, 0);
+
+        db.Setup(d => d.GetAllTables(ref It.Ref<int>.IsAny, ref It.Ref<string[]>.IsAny, ref It.Ref<string[]>.IsAny,
+            ref It.Ref<int[]>.IsAny, ref It.Ref<bool[]>.IsAny)).Returns((ListTables)List);
+        db.Setup(d => d.GetAllFieldsInTable(It.IsAny<string>(), ref It.Ref<int>.IsAny, ref It.Ref<int>.IsAny,
+            ref It.Ref<string[]>.IsAny, ref It.Ref<string[]>.IsAny, ref It.Ref<string[]>.IsAny,
+            ref It.Ref<string[]>.IsAny, ref It.Ref<bool[]>.IsAny)).Returns((ListFields)Fields);
+        db.Setup(d => d.GetTableForEditingCSVFile(It.IsAny<string>(), "", ref It.Ref<int>.IsAny, It.IsAny<string>(),
+            It.IsAny<string>())).Returns((Export)WriteTabFile);
+        db.Setup(d => d.SetTableForEditingArray(It.IsAny<string>(), ref It.Ref<int>.IsAny, ref It.Ref<string[]>.IsAny,
+            It.IsAny<int>(), ref It.Ref<string[]>.IsAny)).Returns((Stage)StageCells);
+        db.Setup(d => d.ApplyEditedTables(true, ref It.Ref<int>.IsAny, ref It.Ref<int>.IsAny,
+            ref It.Ref<int>.IsAny, ref It.Ref<int>.IsAny, ref It.Ref<string>.IsAny)).Returns(() =>
+        {
+            _applies++;
+            foreach (var (key, value) in _staged) _live[key] = value;
+            return 0;
+        });
+    }
+
+    private int List(ref int count, ref string[] keys, ref string[] names, ref int[] types, ref bool[] empty)
+    {
+        keys = _live.Keys.ToArray(); names = keys; count = keys.Length; types = [2, 2]; empty = [false, false];
+        return 0;
+    }
+
+    private static int Fields(string key, ref int version, ref int count, ref string[] keys, ref string[] names,
+        ref string[] descriptions, ref string[] units, ref bool[] editable)
+    {
+        version = 1; count = 1; keys = ["Name"]; names = ["Name"]; descriptions = [""]; units = [""]; editable = [true];
+        return 0;
+    }
+
+    private int WriteTabFile(string key, string group, ref int version, string path, string separator)
+    {
+        Assert.Equal("\t", separator);
+        version = 1;
+        File.WriteAllText(path, "Name\r\n" + _live[key] + "\r\n");
+        return 0;
+    }
+
+    private int StageCells(string key, ref int version, ref string[] fields, int rows, ref string[] cells)
+    {
+        Assert.Equal(1, rows);
+        _staged[key] = Assert.Single(cells);
+        return 0;
+    }
+
+    [Fact]
+    public void BadSecondCsvStagesNothingAndCorrectedBatchAppliesOnce()
+    {
+        string[] keys = ["First", "Second"];
+        var exports = CsiTableExchange.ReadDatabase(_session, _folder.FullName, keys, TableReadMode.ForEditing);
+        File.WriteAllText(exports[0].CsvPath, "Name\r\n\"North, 2\"\r\n");
+        File.WriteAllText(exports[1].CsvPath, "Name\r\nbad,width\r\n");
+        Assert.Throws<McpException>(() => CsiTableExchange.ApplyDatabase(_session, _folder.FullName, keys));
+        Assert.Empty(_staged);
+        File.WriteAllText(exports[1].CsvPath, "Name\r\nSouth\r\n");
+        var result = CsiTableExchange.ApplyDatabase(_session, _folder.FullName, keys);
+        Assert.Equal(1, _applies);
+        Assert.Equal("North, 2", _live["First"]);
+        Assert.Equal(keys, result.VerifiedTableKeys);
+        Assert.Empty(result.UnverifiedTableKeys);
+        Assert.True(File.Exists(result.ImportLogPath));
+        Assert.Throws<McpException>(() => CsiTableExchange.ApplyDatabase(_session, _folder.FullName, keys));
+    }
+
+    [Fact]
+    public void ChangedTableAndLockedModelRejectEditsBeforeStaging()
+    {
+        string[] keys = ["First"];
+        CsiTableExchange.ReadDatabase(_session, _folder.FullName, keys, TableReadMode.ForEditing);
+        _live["First"] = "external change";
+        Assert.Contains("changed", Assert.Throws<McpException>(() =>
+            CsiTableExchange.ApplyDatabase(_session, _folder.FullName, keys)).Message);
+        _model.Setup(m => m.GetModelIsLocked()).Returns(true);
+        Assert.Contains("locked=True", Assert.Throws<McpException>(() =>
+            CsiTableExchange.ApplyDatabase(_session, _folder.FullName, keys)).Message);
+        Assert.Empty(_staged);
+    }
+
+    public void Dispose()
+    {
+        // This directory belongs exclusively to this test's CSI export fixture.
+        foreach (var file in _folder.EnumerateFiles()) file.Delete();
+        _folder.Delete();
+    }
+}
