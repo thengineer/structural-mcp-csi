@@ -99,6 +99,47 @@ public class Version01Tests
         Assert.Contains(outcomes, o => o.Type == "steel" && o.Status == "NoResults");
     }
 
+    [Fact]
+    public void FailedDesignStopsFurtherMutationsAndMarksIntegrityUncertain()
+    {
+        string path = Path.GetFullPath("frame.sdb");
+        var model = new Mock<cSapModel> { DefaultValue = DefaultValue.Mock };
+        model.Setup(m => m.GetModelFilename(true)).Returns(path);
+        var steel = new Mock<cDesignSteel>();
+        steel.Setup(d => d.StartDesign()).Returns(1);
+        model.SetupGet(m => m.DesignSteel).Returns(steel.Object);
+        var concrete = new Mock<cDesignConcrete>();
+        model.SetupGet(m => m.DesignConcrete).Returns(concrete.Object);
+        var app = new Mock<cOAPI>();
+        app.SetupGet(a => a.SapModel).Returns(model.Object);
+        var session = new CsiSession(app.Object, new("sap2000-27", "", "SAP2000", ".sdb"), path, OpenMode.ReadWrite, 0);
+        var outcomes = DesignRunner.Run(session, ["steel", "concrete"]);
+        Assert.Equal(new[] { "Failed", "Skipped" }, outcomes.Select(o => o.Status));
+        Assert.Equal(ModelIntegrity.Uncertain, session.Integrity);
+        concrete.Verify(d => d.StartDesign(), Times.Never());
+    }
+
+    [Fact]
+    public void CancellationBetweenDesignFamiliesPreservesCompletedOperationState()
+    {
+        using var cancellation = new CancellationTokenSource();
+        string path = Path.GetFullPath("frame.sdb");
+        var model = new Mock<cSapModel> { DefaultValue = DefaultValue.Mock };
+        model.Setup(m => m.GetModelFilename(true)).Returns(path);
+        var steel = new Mock<cDesignSteel>();
+        steel.Setup(d => d.StartDesign()).Callback(cancellation.Cancel).Returns(0);
+        steel.Setup(d => d.GetResultsAvailable()).Returns(true);
+        model.SetupGet(m => m.DesignSteel).Returns(steel.Object);
+        var concrete = new Mock<cDesignConcrete>();
+        model.SetupGet(m => m.DesignConcrete).Returns(concrete.Object);
+        var app = new Mock<cOAPI>();
+        app.SetupGet(a => a.SapModel).Returns(model.Object);
+        var session = new CsiSession(app.Object, new("sap2000-27", "", "SAP2000", ".sdb"), path, OpenMode.ReadWrite, 0);
+        Assert.Throws<OperationCanceledException>(() => DesignRunner.Run(session, ["steel", "concrete"], cancellationToken: cancellation.Token));
+        Assert.Equal(ModelIntegrity.Modified, session.Integrity);
+        concrete.Verify(d => d.StartDesign(), Times.Never());
+    }
+
     [Theory]
     [InlineData("inch", .0254)]
     [InlineData("ft", .3048)]
@@ -194,5 +235,23 @@ public class Version01Tests
         }));
         Assert.Equal(new[] {"A"},cases);
         Assert.Equal(new[] {"C"},combos);
+    }
+
+    [Fact]
+    public void FailedDisplayRestorationMarksSessionUncertainAndPreservesOriginalFailure()
+    {
+        var db = new Mock<cDatabaseTables>();
+        db.SetupSequence(d => d.SetLoadCasesSelectedForDisplay(ref It.Ref<string[]>.IsAny)).Returns(0).Returns(1);
+        var model = new Mock<cSapModel>();
+        model.SetupGet(m => m.DatabaseTables).Returns(db.Object);
+        var app = new Mock<cOAPI>();
+        app.SetupGet(a => a.SapModel).Returns(model.Object);
+        var session = new CsiSession(app.Object, new("etabs-23", "", "ETABS", ".edb"), "", OpenMode.ReadWrite, 0);
+        var original = new IOException("read failed");
+        var error = Assert.Throws<McpException>(() => ResultDisplay.WithSettings<int>(session,
+            new([], [], null, null, null, null), () => throw original));
+        Assert.Equal(ModelIntegrity.Uncertain, session.Integrity);
+        Assert.Contains("could not be restored", session.IntegrityDetail);
+        Assert.Same(original, Assert.IsType<AggregateException>(error.InnerException).InnerExceptions[0]);
     }
 }

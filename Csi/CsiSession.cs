@@ -1,13 +1,18 @@
 using CSiAPIv1;
 using ModelContextProtocol;
+using System.Text.Json.Serialization;
 
 namespace CsiMcp;
 
+[JsonConverter(typeof(JsonStringEnumConverter<ModelIntegrity>))]
+public enum ModelIntegrity { Ready, Modified, Uncertain }
+
 public sealed record SessionInfo(Guid SessionId, string ModelPath, string InstallationId, string Product, OpenMode Mode,
-    int? ProcessId);
+    int? ProcessId, ModelIntegrity Integrity = ModelIntegrity.Ready, string? IntegrityDetail = null);
 public sealed record ModelUnits(string Force, string Length, string Temperature);
 public sealed record ModelInfo(Guid SessionId, string ModelPath, string InstallationId, string Product, string ProductVersion,
-    OpenMode Mode, ModelUnits Units, bool IsLocked, AnalysisCaseStatus[] Cases, string[]? StoryNames);
+    OpenMode Mode, ModelUnits Units, bool IsLocked, AnalysisCaseStatus[] Cases, string[]? StoryNames,
+    ModelIntegrity Integrity = ModelIntegrity.Ready, string? IntegrityDetail = null);
 public sealed record UnlockResult(bool Changed, bool IsLocked);
 
 internal sealed class CsiSession(cOAPI application, Installation installation, string modelPath, OpenMode mode, int processId)
@@ -22,6 +27,26 @@ internal sealed class CsiSession(cOAPI application, Installation installation, s
     public OpenMode Mode => mode;
     public int ProcessId => processId;
     public cSapModel SapModel { get; } = application.SapModel;
+    public ModelIntegrity Integrity { get; private set; }
+    public string? IntegrityDetail { get; private set; }
+
+    internal void MarkModified()
+    {
+        if (Integrity != ModelIntegrity.Uncertain) Integrity = ModelIntegrity.Modified;
+    }
+
+    internal void MarkUncertain(string detail)
+    {
+        Integrity = ModelIntegrity.Uncertain;
+        IntegrityDetail ??= detail;
+        _exports.Clear();
+    }
+
+    internal void RequireKnownIntegrity()
+    {
+        if (Integrity == ModelIntegrity.Uncertain)
+            throw new McpException($"Session {Id} needs recovery: {IntegrityDetail} Inspect the model before further changes. Use show_model_for_recovery or close_model with an explicit saveChanges decision.");
+    }
 
     internal static void Check(int code, string operation)
     {
@@ -40,7 +65,7 @@ internal sealed class CsiSession(cOAPI application, Installation installation, s
         }
         // ETABS 23 can report its text backup after the first save or slab design.
         // Check the native filename and directory as well before accepting this alias.
-        if ((allowEtabsTextBackup || _etabsTextBackupReported) && InstallationId.StartsWith("etabs-") &&
+        if ((allowEtabsTextBackup || _etabsTextBackupReported) && InstallationId.StartsWith("etabs-", StringComparison.Ordinal) &&
             same.Equals(actual, Path.ChangeExtension(ModelPath, ".$et")) &&
             same.Equals(SapModel.GetModelFilename(false), Path.GetFileName(ModelPath)))
         {
@@ -58,6 +83,7 @@ internal sealed class CsiSession(cOAPI application, Installation installation, s
     public void RequireEditAccess()
     {
         if (Mode != OpenMode.ReadWrite) throw new McpException($"This operation requires ReadWrite. This session is {Mode}.");
+        RequireKnownIntegrity();
     }
 
     public void RememberExport(EditSnapshot snapshot) => _exports[snapshot.CsvPath] = snapshot;
@@ -73,10 +99,21 @@ internal sealed class CsiSession(cOAPI application, Installation installation, s
     public AnalysisCaseStatus[] RunAnalysis()
     {
         if (Mode == OpenMode.ReadOnly) throw new McpException("ReadOnly sessions cannot run analysis.");
+        RequireKnownIntegrity();
         // An opened native model already has a path. CSI may save in place as part of this run.
         // An unconditional File.Save here would also write models that need no pre-analysis save.
-        Check(SapModel.Analyze.RunAnalysis(), "Run analysis");
-        return ReadCaseStatus();
+        try
+        {
+            Check(SapModel.Analyze.RunAnalysis(), "Run analysis");
+            var statuses = ReadCaseStatus();
+            MarkModified();
+            return statuses;
+        }
+        catch (Exception ex)
+        {
+            MarkUncertain($"Analysis outcome could not be verified: {ex.Message}");
+            throw;
+        }
     }
 
     private AnalysisCaseStatus[] ReadCaseStatus()
@@ -118,35 +155,55 @@ internal sealed class CsiSession(cOAPI application, Installation installation, s
         double number = 0;
         Check(SapModel.GetVersion(ref version, ref number), "Read CSI product version");
         return new(Id, ModelPath, InstallationId, Product, version, Mode, GetPresentUnits(), SapModel.GetModelIsLocked(),
-            ReadCaseStatus(), InstallationId.StartsWith("etabs-", StringComparison.Ordinal) ? GetStoryNames() : null);
+            ReadCaseStatus(), InstallationId.StartsWith("etabs-", StringComparison.Ordinal) ? GetStoryNames() : null,
+            Integrity, IntegrityDetail);
     }
 
     public UnlockResult Unlock()
     {
         RequireEditAccess();
         if (!SapModel.GetModelIsLocked()) return new(false, false);
-        Check(SapModel.SetModelIsLocked(false), "Unlock model");
-        if (SapModel.GetModelIsLocked()) throw new McpException("CSI still reports a locked model after unlocking.");
+        bool locked;
+        try
+        {
+            Check(SapModel.SetModelIsLocked(false), "Unlock model");
+            locked = SapModel.GetModelIsLocked();
+        }
+        catch (Exception ex)
+        {
+            MarkUncertain($"Unlock outcome could not be verified: {ex.Message}");
+            throw;
+        }
+        if (locked) throw new McpException("CSI still reports a locked model after unlocking.");
+        MarkModified();
         return new(true, false);
     }
 
-    public string TakeScreenshot(string path)
+    public string TakeScreenshot(string path, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (ProcessId == 0) throw new McpException("CSI window ownership was ambiguous at launch. Reopen the session while no other instance is starting.");
         bool hidden = !_application.Visible();
-        if (hidden) Check(_application.Unhide(), "Show CSI window");
-        try { return WindowCapture.SavePng(ProcessId, path); }
-        finally { if (hidden) Check(_application.Hide(), "Restore hidden CSI window"); }
+        return Cleanup.After(() =>
+            {
+                if (hidden) Check(_application.Unhide(), "Show CSI window");
+                return WindowCapture.SavePng(ProcessId, path, cancellationToken);
+            },
+            () => { if (hidden) Check(_application.Hide(), "Restore hidden CSI window"); }, "Could not restore CSI window visibility");
     }
 
-    public void Close()
+    public void Close(bool? saveChanges = null)
     {
-        if (Mode == OpenMode.ReadWrite)
+        if (saveChanges == true && Mode != OpenMode.ReadWrite)
+            throw new McpException("Explicit save requires a ReadWrite session.");
+        if (Integrity == ModelIntegrity.Uncertain && saveChanges is null && Mode == OpenMode.ReadWrite)
+            throw new McpException($"Automatic save blocked: {IntegrityDetail} Inspect the model and explicitly choose saveChanges true or false.");
+        CheckModelPath();
+        if (saveChanges ?? Mode == OpenMode.ReadWrite)
         {
-            CheckModelPath();
             Check(SapModel.File.Save(ModelPath), $"Save {ModelPath}");
         }
         Check(_application.ApplicationExit(false), "Close CSI");
     }
-    public void ShowForRecovery() => _application.Unhide();
+    public void ShowForRecovery() => Check(_application.Unhide(), "Show CSI for recovery");
 }

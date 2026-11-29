@@ -19,9 +19,10 @@ internal static class GeometryImport
         return count == 0 ? new(StringComparer.OrdinalIgnoreCase) : names.Take(count).ToHashSet(StringComparer.OrdinalIgnoreCase);
     }
 
-    public static string Add(CsiSession session, string path)
+    public static string Add(CsiSession session, string path, CancellationToken cancellationToken = default)
     {
         session.RequireEditAccess();
+        cancellationToken.ThrowIfCancellationRequested();
         var model = session.SapModel;
         if (model.GetModelIsLocked()) throw new McpException("Geometry requires an unlocked model.");
         string source = Path.GetFullPath(path);
@@ -80,6 +81,7 @@ internal static class GeometryImport
         var undo = new Stack<(string Name, Func<int> Delete)>();
         string output = Path.Combine(Path.GetDirectoryName(source)!, $"{Path.GetFileNameWithoutExtension(source)}.resolved.{Guid.NewGuid():N}.tsv");
         string stage = output + ".tmp";
+        bool creationUnverified = false;
         try
         {
             using (var writer = new StreamWriter(new FileStream(stage, FileMode.CreateNew, FileAccess.Write), new UTF8Encoding(false)))
@@ -89,13 +91,16 @@ internal static class GeometryImport
                 if (file.Nodes.Count > 0) writer.WriteLine("[nodes]");
                 foreach (var row in file.Nodes)
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     string name = "";
+                    creationUnverified = true;
                     Check(points.AddCartesian(Coordinate(row.X), Coordinate(row.Y), Coordinate(row.Z), ref name, row.Name, "Global", true),
                         $"Add point {local.Count + 1}");
                     if (name.Length == 0 || !pointNames.Add(name))
                         throw new McpException("CSI did not return a distinct new point.");
                     local.Add(name);
                     undo.Push((name, () => points.DeleteSpecialPoint(name)));
+                    creationUnverified = false;
                     VerifyName(row.Name, name);
                     if (row.Restraints != null)
                     {
@@ -112,10 +117,13 @@ internal static class GeometryImport
                 if (file.Frames.Count > 0) writer.WriteLine("[frames]");
                 foreach (var row in file.Frames)
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     string name = "", pi = Point(row.I), pj = Point(row.J);
+                    creationUnverified = true;
                     Check(frames.AddByPoint(pi, pj, ref name, row.Section, row.Name), $"Add frame {pi} to {pj}");
                     if (name.Length == 0 || !frameNames.Add(name)) throw new McpException("CSI did not return a distinct new frame.");
                     undo.Push((name, () => frames.Delete(name)));
+                    creationUnverified = false;
                     VerifyName(row.Name, name);
                     bool[] start = [], end = [];
                     double[] si = [], sj = [];
@@ -138,12 +146,15 @@ internal static class GeometryImport
                 if (file.Areas.Count > 0) writer.WriteLine("[areas]");
                 foreach (var row in file.Areas)
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     string name = "";
                     var perimeter = row.Points.Select(Point).ToArray();
                     var requested = perimeter.ToArray();
+                    creationUnverified = true;
                     Check(areas.AddByPoint(perimeter.Length, ref perimeter, ref name, row.Section, row.Name), "Add area");
                     if (name.Length == 0 || !areaNames.Add(name)) throw new McpException("CSI did not return a distinct new area.");
                     undo.Push((name, () => areas.Delete(name)));
+                    creationUnverified = false;
                     VerifyName(row.Name, name);
                     int n = 0; string prop = ""; string[] boundary = [];
                     Check(areas.GetPoints(name, ref n, ref boundary), $"Read area boundary of {name}");
@@ -154,6 +165,7 @@ internal static class GeometryImport
                 }
             }
             File.Move(stage, output);
+            if (undo.Count > 0) session.MarkModified();
             return output;
         }
         catch (Exception failure)
@@ -166,9 +178,13 @@ internal static class GeometryImport
                 catch { residual.Add(item.Name); }
             }
             string detail = residual.Count > 0 ? $" CSI could not remove: {string.Join(", ", residual)}." : "";
+            if (creationUnverified) detail += " CSI object creation outcome could not be verified.";
+            if (residual.Count > 0 || creationUnverified)
+                session.MarkUncertain($"Geometry rollback could not verify restoration.{detail}");
+            if (failure is OperationCanceledException && residual.Count == 0 && !creationUnverified) throw;
             throw new McpException($"Geometry import failed: {failure.Message}.{detail}", failure);
         }
-        finally { if (File.Exists(stage)) File.Delete(stage); }
+        finally { Cleanup.DeleteTemporaryFile(stage); }
     }
 
     private static void ValidateRequestedNames(IEnumerable<string> requested, HashSet<string> existing, string kind)

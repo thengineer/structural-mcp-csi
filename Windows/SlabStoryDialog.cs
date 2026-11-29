@@ -61,8 +61,7 @@ internal static class SlabStoryDialog
     {
         nint found = 0;
         EnumWindows((h, _) => {
-            GetWindowThreadProcessId(h, out int owner);
-            if (owner != processId || !matches(Text(h))) return true;
+            if (GetWindowThreadProcessId(h, out int owner) == 0 || owner != processId || !matches(Text(h))) return true;
             found = h;
             return false;
         }, 0);
@@ -89,9 +88,8 @@ internal static class SlabStoryDialog
     private static string Text(nint h, bool className = false)
     {
         var text = new StringBuilder(256);
-        if (className) GetClassName(h, text, text.Capacity);
-        else GetWindowText(h, text, text.Capacity);
-        return text.ToString();
+        int length = className ? GetClassName(h, text, text.Capacity) : GetWindowText(h, text, text.Capacity);
+        return length > 0 ? text.ToString() : string.Empty;
     }
 
     private static string[]? TryChoose(nint dialog, string[]? stories)

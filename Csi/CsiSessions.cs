@@ -15,6 +15,7 @@ public sealed class CsiSessions : IDisposable
     internal async Task<Guid> OpenAsync(string? installationId, string modelPath, OpenMode mode, bool visible,
         Func<ModelOpenPlan, CancellationToken, Task<string>>? confirmUpgrade, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         string source = Path.GetFullPath(modelPath);
         var header = ModelFileVersion.Read(source);
         var installed = Installation.Discover().Where(i => File.Exists(i.Executable)).ToArray();
@@ -75,10 +76,11 @@ public sealed class CsiSessions : IDisposable
                         throw new McpException($"CSI saved '{path}' with {saved.SavedWithVersion}; expected {expected}.");
                 }
             }, justSaved: plan.IsUpgrade);
-        });
+        }, cancellationToken);
     }
 
-    public Task<Guid> CreateAsync(string installationId, string modelPath, ModelTemplate template, eUnits units, bool visible) =>
+    public Task<Guid> CreateAsync(string installationId, string modelPath, ModelTemplate template, eUnits units, bool visible,
+        CancellationToken cancellationToken = default) =>
         _sta.InvokeAsync(() =>
         {
             var installation = Installation.Resolve(installationId);
@@ -97,13 +99,15 @@ public sealed class CsiSessions : IDisposable
             return Launch(installation, path, OpenMode.ReadWrite, application =>
             {
                 CsiSession.Check(application.ApplicationStart(units, visible, ""), $"Start {installation.Id}");
+                cancellationToken.ThrowIfCancellationRequested();
                 var model = application.SapModel;
                 // InitializeNewModel clears the current model. Always use the handle from our new launch.
                 CsiSession.Check(model.InitializeNewModel(units), "Initialize model");
                 CsiSession.Check(template.Create(model.File), $"Create {template.GetType().Name}");
+                cancellationToken.ThrowIfCancellationRequested();
                 SaveNew(model.File, path);
             }, justSaved: true);
-        });
+        }, cancellationToken);
 
     internal static void SaveNew(cFile file, string path)
     {
@@ -119,8 +123,11 @@ public sealed class CsiSessions : IDisposable
         catch
         {
             // Remove our empty reservation. Keep any nonempty CSI output available for recovery.
-            output.Refresh();
-            if (output.Exists && output.Length == 0) output.Delete();
+            Cleanup.TryReport(() =>
+            {
+                output.Refresh();
+                if (output.Exists && output.Length == 0) output.Delete();
+            }, $"Could not clean up failed model save '{path}'");
             throw;
         }
     }
@@ -146,8 +153,11 @@ public sealed class CsiSessions : IDisposable
         }
         catch (Exception failure)
         {
-            try { if (application != null) CsiSession.Check(application.ApplicationExit(false), "Close failed session"); }
-            catch (Exception ex) { Console.Error.WriteLine(ex.Message); }
+            Cleanup.TryReport(() =>
+            {
+                if (application != null) CsiSession.Check(application.ApplicationExit(false), "Close failed session");
+            }, "Could not close failed session");
+            if (failure is OperationCanceledException) throw;
             throw new McpException($"{installation.Id} '{path}': {failure.Message}", failure);
         }
     }
@@ -166,28 +176,35 @@ public sealed class CsiSessions : IDisposable
         ? session : throw new McpException($"Unknown or closed session {id}.");
 
     // The registry identifies the model this server opened without attaching to an active desktop window.
-    public Task<SessionInfo[]> ListAsync() => _sta.InvokeAsync(() =>
+    public Task<SessionInfo[]> ListAsync(CancellationToken cancellationToken = default) => _sta.InvokeAsync(() =>
         _sessions.Values.Select(s => new SessionInfo(s.Id, s.ModelPath, s.InstallationId, s.Product, s.Mode,
-            s.ProcessId == 0 ? null : s.ProcessId)).ToArray());
+            s.ProcessId == 0 ? null : s.ProcessId, s.Integrity, s.IntegrityDetail)).ToArray(), cancellationToken);
 
-    internal Task<T> InvokeAsync<T>(Guid sessionId, Func<CsiSession, T> action) => _sta.InvokeAsync(() =>
+    internal Task<T> InvokeAsync<T>(Guid sessionId, Func<CsiSession, T> action, CancellationToken cancellationToken = default) => _sta.InvokeAsync(() =>
     {
         var session = Get(sessionId);
         session.CheckModelPath();
+        cancellationToken.ThrowIfCancellationRequested();
         return action(session);
-    });
+    }, cancellationToken);
 
-    public Task CloseAsync(Guid sessionId) => _sta.InvokeAsync(() =>
+    public Task CloseAsync(Guid sessionId, bool? saveChanges = null, CancellationToken cancellationToken = default) => _sta.InvokeAsync(() =>
     {
-        Get(sessionId).Close();
+        Get(sessionId).Close(saveChanges);
         return _sessions.Remove(sessionId);
-    });
+    }, cancellationToken);
+
+    public Task ShowForRecoveryAsync(Guid sessionId, CancellationToken cancellationToken = default) => _sta.InvokeAsync(() =>
+    {
+        Get(sessionId).ShowForRecovery();
+        return true;
+    }, cancellationToken);
 
     public void Dispose()
     {
         try
         {
-            _sta.InvokeAsync(() =>
+            bool stopped = _sta.Shutdown(() =>
             {
                 foreach (var session in _sessions.Values)
                 {
@@ -195,12 +212,14 @@ public sealed class CsiSessions : IDisposable
                     catch (Exception ex)
                     {
                         Console.Error.WriteLine($"Could not close {session.ModelPath}: {ex.Message}");
-                        try { session.ShowForRecovery(); } catch (Exception showError) { Console.Error.WriteLine(showError.Message); }
+                        Cleanup.TryReport(session.ShowForRecovery, "Could not show CSI for recovery");
                     }
                 }
-                return true;
-            }).GetAwaiter().GetResult();
+                _sessions.Clear();
+            }, TimeSpan.FromSeconds(10));
+            if (!stopped)
+                Console.Error.WriteLine("CSI shutdown timed out; an active operation or model close may still be running. CSI processes were not forcibly terminated.");
         }
-        finally { _sta.Dispose(); }
+        catch (Exception ex) { Console.Error.WriteLine($"CSI shutdown failed: {ex}"); }
     }
 }

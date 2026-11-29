@@ -10,8 +10,10 @@ internal static class CsiTableExchange
 {
     private sealed record PendingTable(string Key, string Path, int Version, TableData Data, TableField[] Fields);
 
-    public static TableExport[] ReadDatabase(CsiSession session, string directory, string[] tableKeys, TableReadMode mode, ResultOptions? options = null)
+    public static TableExport[] ReadDatabase(CsiSession session, string directory, string[] tableKeys, TableReadMode mode, ResultOptions? options = null,
+        CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (!Enum.IsDefined(mode)) throw new McpException("Unknown table read mode.");
         bool editing = mode == TableReadMode.ForEditing;
         if (editing) session.RequireEditAccess();
@@ -20,22 +22,27 @@ internal static class CsiTableExchange
             throw new McpException("valueFields and locationFields require a ByCase or AcrossCases envelope.");
         ValidateSelection(session, tableKeys, editing);
         if (options?.Active == true)
-            return ResultDisplay.WithSettings(session, options, () => ExportFiles(session, directory, tableKeys, false, options));
-        return ExportFiles(session, directory, tableKeys, editing, null);
+            return ResultDisplay.WithSettings(session, options, () => ExportFiles(session, directory, tableKeys, false, options, cancellationToken));
+        return ExportFiles(session, directory, tableKeys, editing, null, cancellationToken);
     }
 
-    private static TableExport[] ExportFiles(CsiSession session, string directory, string[] tableKeys, bool editing, ResultOptions? options)
+    private static TableExport[] ExportFiles(CsiSession session, string directory, string[] tableKeys, bool editing, ResultOptions? options,
+        CancellationToken cancellationToken)
     {
         string folder = Directory.CreateDirectory(Path.GetFullPath(directory)).FullName;
         var exports = new List<TableExport>();
         foreach (string key in tableKeys)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var fields = TableCatalog.GetLiveFields(session, key);
             string[] groups = options?.Groups is { } chosen && !chosen.Contains("All", StringComparer.OrdinalIgnoreCase)
                 ? chosen.Distinct().ToArray() : [""];
             var table = ExportFromCsi(session, key, fields, editing, out int version, groups[0]);
             foreach (string group in groups.Skip(1))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
                 table = ResultEnvelopeTable.Union(table, ExportFromCsi(session, key, fields, false, out _, group));
+            }
             if (options != null && (options.Cases != null || options.Combos != null))
             {
                 int caseColumn = Array.IndexOf(table.FieldKeys, "OutputCase");
@@ -49,6 +56,7 @@ internal static class CsiTableExchange
             }
             if (options?.Envelope is ResultEnvelope.ByCase or ResultEnvelope.AcrossCases)
                 table = ResultEnvelopeTable.Reduce(key, table, options);
+            cancellationToken.ThrowIfCancellationRequested();
             string path = CsvPath(folder, session, key);
             string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
@@ -62,14 +70,15 @@ internal static class CsiTableExchange
                 if (snapshot != null) session.RememberExport(snapshot);
                 exports.Add(new(key, path, table.RowCount));
             }
-            finally { File.Delete(temp); }
+            finally { Cleanup.DeleteTemporaryFile(temp); }
         }
         return exports.ToArray();
     }
 
-    public static TableApplyResult ApplyDatabase(CsiSession session, string directory, string[] tableKeys)
+    public static TableApplyResult ApplyDatabase(CsiSession session, string directory, string[] tableKeys, CancellationToken cancellationToken = default)
     {
         session.RequireEditAccess();
+        cancellationToken.ThrowIfCancellationRequested();
         ValidateSelection(session, tableKeys, true);
         string folder = Path.GetFullPath(directory);
         var units = session.GetPresentUnits();
@@ -77,6 +86,7 @@ internal static class CsiTableExchange
         // Finish validation of the entire batch before placing a single row in CSI's edit buffer.
         foreach (string key in tableKeys)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             string path = CsvPath(folder, session, key);
             var snapshot = session.GetEditSnapshot(path, key);
             var fields = TableCatalog.GetLiveFields(session, key);
@@ -94,55 +104,75 @@ internal static class CsiTableExchange
         string log = "";
         // ApplyEditedTables consumes a process-wide staging list. Clear residual staging
         // from a failed prior call before building this batch in our owned instance.
-        CsiSession.Check(db.CancelTableEditing(), "Clear staged table edits");
         try
         {
+            CsiSession.Check(db.CancelTableEditing(), "Clear staged table edits");
             foreach (var item in pending)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 int version = item.Version;
                 var keys = item.Data.FieldKeys;
                 var cells = item.Data.Cells;
                 CsiSession.Check(db.SetTableForEditingArray(item.Key, ref version, ref keys, item.Data.RowCount,
                     ref cells), $"Stage {item.Key}");
             }
+            cancellationToken.ThrowIfCancellationRequested();
         }
         catch (Exception ex)
         {
-            logFile.WriteLine(ex.Message);
-            CsiSession.Check(db.CancelTableEditing(), $"Clear staging after {ex.Message}");
+            Cleanup.TryReport(() => logFile.WriteLine(ex.Message), "Could not write staging failure log");
+            try { CsiSession.Check(db.CancelTableEditing(), "Clear staging after failure"); }
+            catch (Exception cleanupFailure)
+            {
+                session.MarkUncertain($"CSI staging could not be cleared: {cleanupFailure.Message}");
+                throw new McpException($"{ex.Message}; CSI staging cleanup failed: {cleanupFailure.Message}",
+                    new AggregateException(ex, cleanupFailure));
+            }
             throw;
         }
         // Once apply begins, a retry needs a fresh export even if the RPC reply is lost.
         foreach (var item in pending) session.ForgetExport(item.Path);
-        Exception? applyFailure = null;
-        try { code = db.ApplyEditedTables(true, ref fatal, ref errors, ref warnings, ref info, ref log); }
-        catch (Exception ex)
+        // After commit begins, finish read-back even if the client cancels. The
+        // model may already be changed and its actual outcome must be recorded.
+        bool outcomeKnown = false;
+        try
         {
-            applyFailure = ex;
-            code = -1;
-            logFile.WriteLine($"CSI did not return an apply result: {ex.Message}");
-        }
-        logFile.WriteLine(log);
-        var verified = new List<string>();
-        var unverified = new List<string>();
-        foreach (var item in pending)
-        {
-            try
+            Exception? applyFailure = null;
+            try { code = db.ApplyEditedTables(true, ref fatal, ref errors, ref warnings, ref info, ref log); }
+            catch (Exception ex)
             {
-                var actual = ExportFromCsi(session, item.Key, item.Fields, true, out _);
-                if (Matches(item.Data, actual, item.Fields))
-                {
-                    verified.Add(item.Key);
-                    continue;
-                }
-                logFile.WriteLine($"Read-back differs for '{item.Key}'.");
+                applyFailure = ex;
+                code = -1;
+                logFile.WriteLine($"CSI did not return an apply result: {ex.Message}");
             }
-            catch (Exception ex) { logFile.WriteLine($"Read-back failed for '{item.Key}': {ex.Message}"); }
-            unverified.Add(item.Key);
+            logFile.WriteLine(log);
+            var verified = new List<string>();
+            var unverified = new List<string>();
+            foreach (var item in pending)
+            {
+                try
+                {
+                    var actual = ExportFromCsi(session, item.Key, item.Fields, true, out _);
+                    if (Matches(item.Data, actual, item.Fields))
+                    {
+                        verified.Add(item.Key);
+                        continue;
+                    }
+                    logFile.WriteLine($"Read-back differs for '{item.Key}'.");
+                }
+                catch (Exception ex) { logFile.WriteLine($"Read-back failed for '{item.Key}': {ex.Message}"); }
+                unverified.Add(item.Key);
+            }
+            if (applyFailure != null)
+                throw new McpException($"CSI apply was interrupted. Verified {verified.Count} of {pending.Count} tables. See {logPath} before retrying.", applyFailure);
+            outcomeKnown = code == 0 && fatal == 0 && errors == 0 && unverified.Count == 0;
+            if (outcomeKnown) session.MarkModified();
+            return new(code, fatal, errors, warnings, info, logPath, verified.ToArray(), unverified.ToArray());
         }
-        if (applyFailure != null)
-            throw new McpException($"CSI apply was interrupted. Verified {verified.Count} of {pending.Count} tables. See {logPath} before retrying.", applyFailure);
-        return new(code, fatal, errors, warnings, info, logPath, verified.ToArray(), unverified.ToArray());
+        finally
+        {
+            if (!outcomeKnown) session.MarkUncertain($"Table apply outcome was not fully verified. See '{logPath}'.");
+        }
     }
 
     private static void ValidateSelection(CsiSession session, string[] keys, bool editing)
@@ -185,7 +215,7 @@ internal static class CsiTableExchange
             using var reader = File.OpenText(path);
             return TableFileCodec.ReadCsiTabExport(key, reader, fields);
         }
-        finally { File.Delete(path); }
+        finally { Cleanup.DeleteTemporaryFile(path); }
     }
 
     // Session-specific names prevent a second open model from overwriting a live editing export.

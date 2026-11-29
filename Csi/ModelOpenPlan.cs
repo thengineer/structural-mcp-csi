@@ -68,8 +68,8 @@ internal sealed record ModelOpenPlan(string Source, ModelFileVersion Header, Ins
         try { input.CopyTo(output); output.Flush(); }
         catch
         {
-            output.Dispose();
-            File.Delete(destination);
+            Cleanup.TryReport(output.Dispose, "Could not close failed upgrade copy");
+            Cleanup.DeleteTemporaryFile(destination);
             throw;
         }
     }

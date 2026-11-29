@@ -19,6 +19,9 @@ public class TableExchangeTests : IDisposable
     private readonly Mock<cSapModel> _model = new();
     private readonly CsiSession _session;
     private int _applies;
+    private bool _partialApply;
+    private Action? _afterStage;
+    private Action? _afterApply;
 
     public TableExchangeTests()
     {
@@ -37,11 +40,14 @@ public class TableExchangeTests : IDisposable
             It.IsAny<string>())).Returns((Export)WriteTabFile);
         db.Setup(d => d.SetTableForEditingArray(It.IsAny<string>(), ref It.Ref<int>.IsAny, ref It.Ref<string[]>.IsAny,
             It.IsAny<int>(), ref It.Ref<string[]>.IsAny)).Returns((Stage)StageCells);
+        db.Setup(d => d.CancelTableEditing()).Returns(() => { _staged.Clear(); return 0; });
         db.Setup(d => d.ApplyEditedTables(true, ref It.Ref<int>.IsAny, ref It.Ref<int>.IsAny,
             ref It.Ref<int>.IsAny, ref It.Ref<int>.IsAny, ref It.Ref<string>.IsAny)).Returns(() =>
         {
             _applies++;
-            foreach (var (key, value) in _staged) _live[key] = value;
+            foreach (var (key, value) in _staged)
+                if (!_partialApply || key == "First") _live[key] = value;
+            _afterApply?.Invoke();
             return 0;
         });
     }
@@ -71,6 +77,7 @@ public class TableExchangeTests : IDisposable
     {
         Assert.Equal(1, rows);
         _staged[key] = Assert.Single(cells);
+        _afterStage?.Invoke();
         return 0;
     }
 
@@ -89,6 +96,7 @@ public class TableExchangeTests : IDisposable
         Assert.Equal("North, 2", _live["First"]);
         Assert.Equal(keys, result.VerifiedTableKeys);
         Assert.Empty(result.UnverifiedTableKeys);
+        Assert.Equal(ModelIntegrity.Modified, _session.Integrity);
         Assert.True(File.Exists(result.ImportLogPath));
         Assert.Throws<McpException>(() => CsiTableExchange.ApplyDatabase(_session, _folder.FullName, keys));
     }
@@ -105,6 +113,53 @@ public class TableExchangeTests : IDisposable
         Assert.Contains("locked=True", Assert.Throws<McpException>(() =>
             CsiTableExchange.ApplyDatabase(_session, _folder.FullName, keys)).Message);
         Assert.Empty(_staged);
+    }
+
+    [Fact]
+    public void PartialApplyMarksSessionUncertainEvenWithSuccessfulReturnCode()
+    {
+        string[] keys = ["First", "Second"];
+        var exports = CsiTableExchange.ReadDatabase(_session, _folder.FullName, keys, TableReadMode.ForEditing);
+        File.WriteAllText(exports[0].CsvPath, "Name\r\nNorth\r\n");
+        File.WriteAllText(exports[1].CsvPath, "Name\r\nSouth\r\n");
+        _partialApply = true;
+        var result = CsiTableExchange.ApplyDatabase(_session, _folder.FullName, keys);
+        Assert.Equal(0, result.ReturnCode);
+        Assert.Equal(new[] { "First" }, result.VerifiedTableKeys);
+        Assert.Equal(new[] { "Second" }, result.UnverifiedTableKeys);
+        Assert.Equal(ModelIntegrity.Uncertain, _session.Integrity);
+        Assert.Contains(result.ImportLogPath, _session.IntegrityDetail);
+        Assert.Throws<McpException>(() => CsiTableExchange.ApplyDatabase(_session, _folder.FullName, keys));
+        Assert.Equal(1, _applies);
+    }
+
+    [Fact]
+    public void CancellationAfterStagingClearsBufferWithoutCommitting()
+    {
+        string[] keys = ["First", "Second"];
+        var exports = CsiTableExchange.ReadDatabase(_session, _folder.FullName, keys, TableReadMode.ForEditing);
+        File.WriteAllText(exports[0].CsvPath, "Name\r\nNorth\r\n");
+        using var cancellation = new CancellationTokenSource();
+        _afterStage = cancellation.Cancel;
+        Assert.Throws<OperationCanceledException>(() => CsiTableExchange.ApplyDatabase(_session, _folder.FullName, keys, cancellation.Token));
+        Assert.Empty(_staged);
+        Assert.Equal(0, _applies);
+        Assert.Equal(ModelIntegrity.Ready, _session.Integrity);
+        Assert.Equal("A,1", _live["First"]);
+    }
+
+    [Fact]
+    public void CancellationDuringApplyDoesNotSkipReadback()
+    {
+        string[] keys = ["First"];
+        var exports = CsiTableExchange.ReadDatabase(_session, _folder.FullName, keys, TableReadMode.ForEditing);
+        File.WriteAllText(exports[0].CsvPath, "Name\r\nNorth\r\n");
+        using var cancellation = new CancellationTokenSource();
+        _afterApply = cancellation.Cancel;
+        var result = CsiTableExchange.ApplyDatabase(_session, _folder.FullName, keys, cancellation.Token);
+        Assert.True(cancellation.IsCancellationRequested);
+        Assert.Equal(keys, result.VerifiedTableKeys);
+        Assert.Equal(ModelIntegrity.Modified, _session.Integrity);
     }
 
     public void Dispose()

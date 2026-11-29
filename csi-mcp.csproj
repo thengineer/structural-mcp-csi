@@ -6,15 +6,17 @@
     <UseWindowsForms>true</UseWindowsForms>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <Version>0.2.0-dev.3</Version>
+    <AnalysisLevel>latest-recommended</AnalysisLevel>
+    <Version>0.2.0-dev.4</Version>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <RootNamespace>CsiMcp</RootNamespace>
     <CsiApiPath Condition="'$(CsiApiPath)' == ''">$(ProgramW6432)\Computers and Structures\SAP2000 27\CSiAPIv1.dll</CsiApiPath>
   </PropertyGroup>
   <ItemGroup>
     <FrameworkReference Include="Microsoft.WindowsDesktop.App.WPF" />
-    <EmbeddedResource Include="GEOMETRY.md" LogicalName="CsiMcp.GeometrySchema" />
-    <EmbeddedResource Include="MODEL-VERSIONS.md" LogicalName="CsiMcp.ModelVersions" />
+    <EmbeddedResource Include="docs/GEOMETRY.md" LogicalName="CsiMcp.GeometrySchema" />
+    <EmbeddedResource Include="docs/MODEL-VERSIONS.md" LogicalName="CsiMcp.ModelVersions" />
+    <EmbeddedResource Include="docs/SESSION-RECOVERY.md" LogicalName="CsiMcp.SessionRecovery" />
     <Compile Remove="tests/**/*.cs" />
     <InternalsVisibleTo Include="CsiMcp.Tests" />
     <Reference Include="CSiAPIv1" HintPath="$(CsiApiPath)" Private="true" />

@@ -45,11 +45,11 @@ internal static class ResultDisplay
     // Restore each change in reverse order, including when a later setting or export fails.
     public static T WithSettings<T>(CsiSession session, ResultOptions options, Func<T> export)
     {
+        session.RequireKnownIntegrity();
         var m = session.SapModel;
         var db = m.DatabaseTables;
         var restore = new Stack<Action>();
-        Exception? failure = null;
-        try
+        return Cleanup.After(() =>
         {
             if (options.Groups != null)
             {
@@ -72,23 +72,26 @@ internal static class ResultDisplay
                 if (!Enum.IsDefined(options.Envelope.Value)) throw new McpException("Unknown envelope mode.");
                 // Ask CSI for individual steps. A native Max row can discard the identity of
                 // the governing time step before the component-wise min/max is computed.
-                if (session.InstallationId.StartsWith("etabs-") || session.InstallationId.StartsWith("safe-"))
+                if (session.InstallationId.StartsWith("etabs-", StringComparison.Ordinal) || session.InstallationId.StartsWith("safe-", StringComparison.Ordinal))
                     SetBuildingSteps(db, restore);
                 else SetGeneralSteps(db, restore);
             }
             return export();
-        }
-        catch (Exception ex) { failure = ex; throw; }
-        finally
+        }, () =>
         {
-            var errors = new List<string>();
+            var errors = new List<Exception>();
             foreach (var reset in restore)
             {
                 try { reset(); }
-                catch (Exception ex) { errors.Add(ex.Message); }
+                catch (Exception ex) { errors.Add(ex); }
             }
-            if (errors.Count > 0) throw new McpException($"{failure?.Message} CSI display settings could not be restored: {string.Join(", ", errors)}");
-        }
+            if (errors.Count > 0)
+            {
+                string detail = string.Join(", ", errors.Select(ex => ex.Message));
+                session.MarkUncertain($"CSI display settings could not be restored: {detail}");
+                throw new McpException(detail, new AggregateException(errors));
+            }
+        }, "CSI display settings could not be restored");
     }
 
     private static void Validate(string[] requested, string[] available, string kind)

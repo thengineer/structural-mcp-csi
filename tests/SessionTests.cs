@@ -72,4 +72,48 @@ public class SessionTests
         Assert.Throws<McpException>(() => session.Close());
         _file.Verify(f => f.Save(It.IsAny<string>()), Times.Never());
     }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void UncertainModelNeedsExplicitSaveOrDiscardDecision(bool save)
+    {
+        var session = Session(OpenMode.ReadWrite);
+        _analyze.Setup(a => a.RunAnalysis()).Returns(1);
+        Assert.Throws<McpException>(() => session.RunAnalysis());
+        Assert.Equal(ModelIntegrity.Uncertain, session.Integrity);
+        Assert.Contains("Analysis", session.IntegrityDetail);
+        Assert.Throws<McpException>(() => session.Close());
+        Assert.Throws<McpException>(() => session.Unlock());
+        _file.Verify(f => f.Save(It.IsAny<string>()), Times.Never());
+        _app.Verify(a => a.ApplicationExit(false), Times.Never());
+        session.ShowForRecovery();
+        _app.Verify(a => a.Unhide(), Times.Once());
+        session.Close(save);
+        _file.Verify(f => f.Save(_path), save ? Times.Once() : Times.Never());
+        _app.Verify(a => a.ApplicationExit(false), Times.Once());
+    }
+
+    [Fact]
+    public void SuccessfulAnalysisMarksModelModifiedAndKeepsNormalSaveBehavior()
+    {
+        var session = Session(OpenMode.ReadWrite);
+        Assert.Empty(session.RunAnalysis());
+        Assert.Equal(ModelIntegrity.Modified, session.Integrity);
+        session.Close();
+        _file.Verify(f => f.Save(_path), Times.Once());
+    }
+
+    [Fact]
+    public void CleanupPreservesBothPrimaryAndRestorationFailures()
+    {
+        var primary = new IOException("operation failed");
+        var cleanup = new InvalidOperationException("restore failed");
+        var error = Assert.Throws<McpException>(() => Cleanup.After<int>(() => throw primary,
+            () => throw cleanup, "Restoration failed"));
+        var causes = Assert.IsType<AggregateException>(error.InnerException);
+        Assert.Equal(new Exception[] { primary, cleanup }, causes.InnerExceptions);
+        Assert.Same(primary, Assert.Throws<IOException>(() => Cleanup.After<int>(() => throw primary,
+            () => { }, "Restoration failed")));
+    }
 }

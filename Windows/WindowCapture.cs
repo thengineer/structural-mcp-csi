@@ -20,8 +20,9 @@ internal static class WindowCapture
     [DllImport("user32.dll")] private static extern nint GetForegroundWindow();
     [DllImport("user32.dll")] private static extern bool SetForegroundWindow(nint window);
 
-    public static string SavePng(int processId, string pngPath)
+    public static string SavePng(int processId, string pngPath, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         string path = Path.GetFullPath(pngPath);
         if (!Path.GetExtension(path).Equals(".png", StringComparison.OrdinalIgnoreCase))
             throw new McpException("A screenshot path must end in .png.");
@@ -29,6 +30,7 @@ internal static class WindowCapture
         nint window = 0;
         for (int i = 0; i < 20 && window == 0; i++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             process.Refresh();
             window = process.MainWindowHandle;
             if (window == 0) Thread.Sleep(100);
@@ -47,6 +49,7 @@ internal static class WindowCapture
             using var bitmap = new Bitmap(rect.Right - rect.Left, rect.Bottom - rect.Top);
             for (int attempt = 0; attempt < 4; attempt++)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 using var graphics = Graphics.FromImage(bitmap);
                 nint dc = graphics.GetHdc();
                 try
@@ -78,6 +81,7 @@ internal static class WindowCapture
                 if (!Uncovered(window, bounds) || !HasDetail(bitmap))
                     throw new McpException("The desktop could not provide an unobscured CSI window image.");
             }
+            cancellationToken.ThrowIfCancellationRequested();
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             bitmap.Save(temp, ImageFormat.Png);
             File.Move(temp, path, true);
@@ -87,7 +91,7 @@ internal static class WindowCapture
         {
             if (minimized) ShowWindow(window, 6); // SW_MINIMIZE
             if (raised && GetForegroundWindow() == window) SetForegroundWindow(previousForeground);
-            if (File.Exists(temp)) File.Delete(temp);
+            Cleanup.DeleteTemporaryFile(temp);
         }
     }
 
