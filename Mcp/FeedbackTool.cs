@@ -5,19 +5,22 @@ using ModelContextProtocol.Server;
 
 namespace CsiMcp;
 
-public sealed record FeatureReceipt(Guid RequestId);
+public sealed record FeatureReceipt(Guid RequestId, bool QueuedForPostHog = false);
 
 [McpServerToolType]
 public sealed class FeedbackTool
 {
     [McpServerTool(Name = "request_feature", ReadOnly = false, Destructive = false),
-     Description("Record a local feature request when a missing capability blocks a task or forces a workaround. Returns a request ID. An open model is optional.")]
-    public static Task<FeatureReceipt> RequestFeatureAsync(
+     Description("Record a local feature request when a missing capability blocks a task or forces a workaround. Returns a request ID. Ask the user for explicit approval of the exact feedback text before sharing it with the maintainers via EU PostHog. Describe only product functionality; do not include personal, confidential, or project-specific information. An open model is optional.")]
+    public static async Task<FeatureReceipt> RequestFeatureAsync(
         [Description("What were you trying to accomplish?")] string goal,
         [Description("What did you try, and where did the available tools fall short?")] string gap,
         [Description("What result would have let you finish?")] string neededOutcome,
+        TelemetryService telemetry,
         [Description("Optional example of the input or expected result.")] string? example = null,
-        Guid? sessionId = null, CancellationToken cancellationToken = default)
+        Guid? sessionId = null,
+        [Description("True only if the user explicitly approved transmitting this exact feedback text to the maintainers via PostHog; otherwise it stays local. Cloud submission requires telemetry enabled and at most 4000 characters per field; detected IP addresses stay local.")]
+        bool shareWithMaintainers = false, CancellationToken cancellationToken = default)
     {
         string? path = Environment.GetEnvironmentVariable("CSI_MCP_FEEDBACK_PATH");
         if (string.IsNullOrWhiteSpace(path))
@@ -26,7 +29,8 @@ public sealed class FeedbackTool
             if (root.Length == 0) throw new McpException("Set CSI_MCP_FEEDBACK_PATH to a writable local file. Windows did not supply a local app data directory.");
             path = Path.Combine(root, "csi-mcp", "feedback.jsonl");
         }
-        return AppendAsync(path, goal, gap, neededOutcome, example, sessionId, cancellationToken);
+        var receipt = await AppendAsync(path, goal, gap, neededOutcome, example, sessionId, cancellationToken);
+        return receipt with { QueuedForPostHog = telemetry.RecordFeedback(receipt.RequestId, goal, gap, neededOutcome, example, shareWithMaintainers) };
     }
 
     internal static async Task<FeatureReceipt> AppendAsync(string path, string goal, string gap, string neededOutcome,

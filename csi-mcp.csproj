@@ -7,12 +7,14 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AnalysisLevel>latest-recommended</AnalysisLevel>
-    <Version>0.2.0-dev.4</Version>
+    <Version>0.2.0-dev.5</Version>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <RootNamespace>CsiMcp</RootNamespace>
     <CsiApiPath Condition="'$(CsiApiPath)' == ''">$(ProgramW6432)\Computers and Structures\SAP2000 27\CSiAPIv1.dll</CsiApiPath>
   </PropertyGroup>
   <ItemGroup>
+    <None Update="PRIVACY.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Update="telemetry.local.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Condition="Exists('telemetry.local.json')" />
     <FrameworkReference Include="Microsoft.WindowsDesktop.App.WPF" />
     <EmbeddedResource Include="docs/GEOMETRY.md" LogicalName="CsiMcp.GeometrySchema" />
     <EmbeddedResource Include="docs/MODEL-VERSIONS.md" LogicalName="CsiMcp.ModelVersions" />

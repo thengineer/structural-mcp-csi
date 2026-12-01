@@ -1,0 +1,92 @@
+"""Exercise the published MCP via stdio without opening any engineering models.
+
+The default is opt-out. Pass --live to deliberately send synthetic tool calls
+and one approved synthetic feature request to the configured PostHog project.
+"""
+import argparse
+import json
+import os
+import pathlib
+import subprocess
+import tempfile
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("executable", type=pathlib.Path)
+    parser.add_argument("--live", action="store_true")
+    args = parser.parse_args()
+    env = dict(os.environ, CSI_MCP_TELEMETRY_ENABLED=str(args.live).lower())
+    with tempfile.TemporaryDirectory() as folder:
+        env["CSI_MCP_FEEDBACK_PATH"] = str(pathlib.Path(folder) / "feedback.jsonl")
+        with tempfile.TemporaryFile(mode="w+b") as stderr:
+            process = subprocess.Popen([str(args.executable.resolve())], stdin=subprocess.PIPE,
+                                       stdout=subprocess.PIPE, stderr=stderr, text=True, env=env)
+            sequence = 0
+
+            def rpc(method, params=None, notification=False):
+                nonlocal sequence
+                sequence += 1
+                request = {"jsonrpc": "2.0", "method": method, "params": params or {}}
+                if not notification:
+                    request["id"] = sequence
+                process.stdin.write(json.dumps(request) + "\n")
+                process.stdin.flush()
+                if notification:
+                    return None
+                while True:
+                    line = process.stdout.readline()
+                    if not line:
+                        raise RuntimeError("Server closed before responding")
+                    response = json.loads(line)
+                    if response.get("id") == sequence:
+                        return response
+
+            try:
+                init = rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                          "clientInfo": {"name": "synthetic-smoke", "version": "1"}})
+                assert "result" in init, init
+                print("Version:", init["result"]["serverInfo"]["version"])
+                rpc("notifications/initialized", notification=True)
+                tools = rpc("tools/list")["result"]["tools"]
+                print("Tools:", len(tools))
+                for tool in tools:
+                    name = tool["name"]
+                    if name == "request_feature":
+                        assert "telemetry" not in tool["inputSchema"]["properties"]
+                        arguments = {"goal": "Synthetic telemetry smoke test",
+                                     "gap": "Verify feature-request event delivery",
+                                     "neededOutcome": "No product action required; test only",
+                                     "shareWithMaintainers": True}
+                    else:
+                        # Required arguments intentionally absent; no model/file operations can run.
+                        arguments = {}
+                    response = rpc("tools/call", {"name": name, "arguments": arguments})
+                    result = response.get("result", {})
+                    print(name, "error" if "error" in response or result.get("isError") else "success")
+                    if name == "request_feature":
+                        assert not result.get("isError") and "error" not in response, "Feedback failed"
+                        receipt = json.loads(result["content"][0]["text"])
+                        queued = receipt.get("queuedForPostHog", receipt.get("QueuedForPostHog"))
+                        assert queued is args.live, "Unexpected cloud feedback queue state"
+                        print("Feedback queued:", queued)
+                rpc("tools/call", {"name": "synthetic_unknown_tool", "arguments": {}})
+                process.stdin.close()
+                assert process.wait(timeout=20) == 0
+                stderr.seek(0)
+                log = stderr.read().decode("utf-8", errors="replace")
+                assert ("product telemetry is enabled" in log) is args.live
+                if args.live and "batch could not be delivered" in log:
+                    for line in log.splitlines():
+                        if "batch could not be delivered" in line:
+                            print(line.strip())
+                    raise RuntimeError("PostHog delivery failed")
+                print("Clean exit; telemetry mode:", "live" if args.live else "disabled")
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait()
+
+
+if __name__ == "__main__":
+    main()

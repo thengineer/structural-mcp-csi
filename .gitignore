@@ -2,3 +2,4 @@ bin/
 obj/
 testdata/
 private-docs/
+telemetry.local.json

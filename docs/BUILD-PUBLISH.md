@@ -50,3 +50,21 @@ Existing MCP connections can continue to use their earlier process. Close or
 recover open CSI sessions deliberately before restarting or reloading an existing
 MCP connection. A new connection should discover the published server's tool
 catalog and version. A previous version's path can be restored for rollback.
+
+## Product telemetry
+
+The default is enabled when a project ingestion key is configured. For local
+builds, place `telemetry.local.json` (ignored by Git) next to the project file:
+
+```json
+{
+  "CSI_MCP_POSTHOG_KEY": "phc_<project ingestion token>",
+  "CSI_MCP_POSTHOG_HOST": "https://eu.i.posthog.com"
+}
+```
+
+The build copies this file alongside the executable and into the publish directory.
+Environment variables override those values; missing or invalid configuration
+disables sending, and only the EU ingestion host is accepted. Do not use a
+personal/admin API key. See [PRIVACY.md](../PRIVACY.md) for data fields, opt-out,
+feedback approval and retention. Keep the privacy notice with any distribution.
