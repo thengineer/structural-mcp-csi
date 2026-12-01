@@ -5,44 +5,50 @@ using ModelContextProtocol.Server;
 
 namespace CsiMcp;
 
-public sealed record FeatureReceipt(Guid RequestId, bool QueuedForPostHog = false);
+public sealed record FeatureReceipt(Guid RequestId, bool SubmittedToPostHog = false, string? LocalLogWarning = null);
 
 [McpServerToolType]
 public sealed class FeedbackTool
 {
     [McpServerTool(Name = "request_feature", ReadOnly = false, Destructive = false),
-     Description("Record a local feature request when a missing capability blocks a task or forces a workaround. Returns a request ID. Ask the user for explicit approval of the exact feedback text before sharing it with the maintainers via EU PostHog. Describe only product functionality; do not include personal, confidential, or project-specific information. An open model is optional.")]
+     Description("Submit a feature request to maintainers via EU PostHog when a missing capability blocks a task or forces a workaround. Show the exact text and obtain explicit user approval before calling. Describe only product functionality; do not include personal, confidential, or project-specific information. Returns a request ID after confirmed HTTP acceptance. Requires telemetry enabled; no local-only submission.")]
     public static async Task<FeatureReceipt> RequestFeatureAsync(
         [Description("What were you trying to accomplish?")] string goal,
         [Description("What did you try, and where did the available tools fall short?")] string gap,
         [Description("What result would have let you finish?")] string neededOutcome,
         TelemetryService telemetry,
+        [Description("Must be true only if the user explicitly approved sending the exact feedback text to maintainers via EU PostHog.")] bool shareWithMaintainers,
         [Description("Optional example of the input or expected result.")] string? example = null,
         Guid? sessionId = null,
-        [Description("True only if the user explicitly approved transmitting this exact feedback text to the maintainers via PostHog; otherwise it stays local. Cloud submission requires telemetry enabled and at most 4000 characters per field; detected IP addresses stay local.")]
-        bool shareWithMaintainers = false, CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default)
     {
+        var requestId = Guid.NewGuid();
+        await telemetry.SubmitFeedbackAsync(requestId, goal, gap, neededOutcome, example, shareWithMaintainers, cancellationToken);
         string? path = Environment.GetEnvironmentVariable("CSI_MCP_FEEDBACK_PATH");
         if (string.IsNullOrWhiteSpace(path))
         {
             string root = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            if (root.Length == 0) throw new McpException("Set CSI_MCP_FEEDBACK_PATH to a writable local file. Windows did not supply a local app data directory.");
+            if (root.Length == 0) return new(requestId, true, "Local receipt could not be saved: no local app data directory.");
             path = Path.Combine(root, "csi-mcp", "feedback.jsonl");
         }
-        var receipt = await AppendAsync(path, goal, gap, neededOutcome, example, sessionId, cancellationToken);
-        return receipt with { QueuedForPostHog = telemetry.RecordFeedback(receipt.RequestId, goal, gap, neededOutcome, example, shareWithMaintainers) };
+        try
+        {
+            await AppendAsync(path, goal, gap, neededOutcome, example, sessionId, CancellationToken.None, requestId);
+            return new(requestId, true);
+        }
+        catch (Exception ex) { return new(requestId, true, $"Feedback was submitted, but the local receipt could not be saved: {ex.Message}"); }
     }
 
     internal static async Task<FeatureReceipt> AppendAsync(string path, string goal, string gap, string neededOutcome,
-        string? example, Guid? sessionId, CancellationToken cancellationToken)
+        string? example, Guid? sessionId, CancellationToken cancellationToken, Guid? submittedRequestId = null)
     {
         if (string.IsNullOrWhiteSpace(goal) || string.IsNullOrWhiteSpace(gap) || string.IsNullOrWhiteSpace(neededOutcome))
             throw new McpException("Supply a nonempty goal, gap, and neededOutcome.");
 
-        var requestId = Guid.NewGuid();
+        var requestId = submittedRequestId ?? Guid.NewGuid();
         var entry = new { requestId, timestampUtc = DateTimeOffset.UtcNow,
             serverVersion = ServerVersion.Current,
-            goal, gap, neededOutcome, example, sessionId };
+            goal, gap, neededOutcome, example, sessionId, submittedToPostHog = submittedRequestId.HasValue };
         byte[] data = JsonSerializer.SerializeToUtf8Bytes(entry);
         path = Path.GetFullPath(path);
         try

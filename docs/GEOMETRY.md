@@ -1,6 +1,6 @@
 # CSI geometry file format
 
-Call `add_geometry(sessionId, path)` in an unlocked `ReadWrite` session. It returns the path to a separate resolved file beside the input. The same specification is available at `csi://geometry/schema`.
+Call `add_geometry(sessionId, path)` in an unlocked `ReadWrite` session. This is the primary route for creating shared nodes, frames and areas. After verified insertion the native model is saved immediately, then the tool returns the path to a separate resolved file beside the input. Closing with discard cannot undo that save. If saving fails, the resolved file remains available for recovery. The specification is available on server `csi-mcp` at `csi://geometry/schema`.
 
 Use UTF-8 and literal tabs between fields. Section markers occupy their own lines. Write data rows without column headers. Blank lines are allowed. Include `[units]` once and include only the geometry sections you need. The braces below mark optional inputs in this reference.
 
@@ -21,7 +21,7 @@ point_i	point_j	{name}	section_name	{releases_i}	{releases_j}
 - **References.** A positive integer is a 1-based data-row number within this file's nodes block. Node numbers are implicit and last only for this import. `@name` refers to a point that already exists in the model. Thus `1`, `@1`, and `@_` mean local node 1, existing point named 1, and existing point named underscore. Each node row creates a distinct point. Use an existing point reference to connect to it.
 - **Sections and connectivity.** Frame and area sections must already exist. A frame has two distinct endpoints. An area has at least three distinct perimeter points in boundary order. A file can add frames or areas using existing points alone.
 - **Masks.** Use six bits in local-axis order U1 U2 U3 R1 R2 R3. A node bit of 1 restrains that degree of freedom. A frame-end bit of 1 releases it. Use `_` for the CSI default or `000000` to explicitly set all six bits to zero. Write a placeholder for every unused optional position. Empty cells are invalid.
-- **Frame ends.** One release field applies to both ends. Two release fields specify I and J independently, including mixed inputs such as `_` followed by `000011`.
+- **Frame ends.** Omit both release fields for CSI defaults (four fields total). One release field applies to both ends. Two release fields specify I and J independently, including mixed inputs such as `_` followed by `000011`.
 
 ```text
 [units]

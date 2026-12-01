@@ -80,7 +80,7 @@ public class SessionTests
     {
         var session = Session(OpenMode.ReadWrite);
         _analyze.Setup(a => a.RunAnalysis()).Returns(1);
-        Assert.Throws<McpException>(() => session.RunAnalysis());
+        Assert.Equal("Unverified", session.RunAnalysis().Outcome);
         Assert.Equal(ModelIntegrity.Uncertain, session.Integrity);
         Assert.Contains("Analysis", session.IntegrityDetail);
         Assert.Throws<McpException>(() => session.Close());
@@ -98,7 +98,7 @@ public class SessionTests
     public void SuccessfulAnalysisMarksModelModifiedAndKeepsNormalSaveBehavior()
     {
         var session = Session(OpenMode.ReadWrite);
-        Assert.Empty(session.RunAnalysis());
+        Assert.Empty(session.RunAnalysis().Cases);
         Assert.Equal(ModelIntegrity.Modified, session.Integrity);
         session.Close();
         _file.Verify(f => f.Save(_path), Times.Once());

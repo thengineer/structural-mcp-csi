@@ -56,17 +56,26 @@ public sealed class TelemetryService : IHostedService, IDisposable
         _queue.Writer.TryWrite(new("mcp_tool_call", DateTimeOffset.UtcNow, properties));
     }
 
-    internal bool RecordFeedback(Guid requestId, string goal, string gap, string neededOutcome, string? example, bool approved)
+    internal async Task SubmitFeedbackAsync(Guid requestId, string goal, string gap, string neededOutcome, string? example, bool approved, CancellationToken cancellationToken)
     {
-        if (!Enabled || !approved || !CanShare(goal) || !CanShare(gap) || !CanShare(neededOutcome) ||
-            (example is not null && !CanShare(example))) return false;
+        if (!approved) throw new ModelContextProtocol.McpException("Explicit user approval of the exact feedback text is required before submission.");
+        if (!Enabled) throw new ModelContextProtocol.McpException("Feedback submission is disabled because telemetry is opted out or not configured.");
+        if (string.IsNullOrWhiteSpace(goal) || string.IsNullOrWhiteSpace(gap) || string.IsNullOrWhiteSpace(neededOutcome) ||
+            !CanShare(goal) || !CanShare(gap) || !CanShare(neededOutcome) || (example is not null && !CanShare(example)))
+            throw new ModelContextProtocol.McpException("Feedback must contain nonempty required fields, at most 4000 characters per field, and no detected IP addresses.");
         var properties = CommonProperties();
         properties["request_id"] = requestId.ToString();
         properties["goal"] = goal;
         properties["gap"] = gap;
         properties["needed_outcome"] = neededOutcome;
         if (example is not null) properties["example"] = example;
-        return _queue.Writer.TryWrite(new("mcp_feature_request", DateTimeOffset.UtcNow, properties));
+        // Unlike best-effort usage metrics, feedback reports HTTP delivery acceptance.
+        // Never silently fall back to a local-only submission.
+        try { await _client.SendAsync([new("mcp_feature_request", DateTimeOffset.UtcNow, properties)], cancellationToken); }
+        catch (Exception ex) when (ex is System.Net.Http.HttpRequestException or OperationCanceledException or IOException)
+        {
+            throw new ModelContextProtocol.McpException($"Feedback delivery was not confirmed (request {requestId}). No local-only request was created.", ex);
+        }
     }
 
     private static bool CanShare(string text)

@@ -35,7 +35,7 @@ public sealed class CsiSessions : IDisposable
             bool copy = !StringComparer.OrdinalIgnoreCase.Equals(source, path);
             if (plan.IsUpgrade && !copy && mode != OpenMode.ReadWrite)
                 throw new McpException("Only ReadWrite can upgrade the source model.");
-            var writer = _sessions.Values.FirstOrDefault(s => s.Mode != OpenMode.ReadOnly &&
+            var writer = _sessions.Values.FirstOrDefault(s => !s.IsStale && s.Mode != OpenMode.ReadOnly &&
                 StringComparer.OrdinalIgnoreCase.Equals(path, s.ModelPath));
             if (mode != OpenMode.ReadOnly && writer != null)
                 throw new McpException($"'{path}' already has a save-capable session ({writer.Id}).");
@@ -92,7 +92,7 @@ public sealed class CsiSessions : IDisposable
             string path = Path.GetFullPath(modelPath);
             if (!Path.GetExtension(path).Equals(installation.Extension, StringComparison.OrdinalIgnoreCase))
                 throw new McpException($"Expected a {installation.Extension} model path for {installation.Id}.");
-            if (Path.Exists(path) || _sessions.Values.Any(s => StringComparer.OrdinalIgnoreCase.Equals(s.ModelPath, path)))
+            if (Path.Exists(path) || _sessions.Values.Any(s => !s.IsStale && StringComparer.OrdinalIgnoreCase.Equals(s.ModelPath, path)))
                 throw new McpException($"The destination already exists or is open: '{path}'.");
             if (!Directory.Exists(Path.GetDirectoryName(path))) throw new McpException($"The destination directory must exist: '{path}'.");
 
@@ -132,7 +132,10 @@ public sealed class CsiSessions : IDisposable
         }
     }
 
-    private Guid Launch(Installation installation, string path, OpenMode mode, Action<cOAPI> loadModel, bool justSaved = false)
+    private Guid Launch(Installation installation, string path, OpenMode mode, Action<cOAPI> loadModel, bool justSaved = false) =>
+        InstanceLimit.Launch(() => LaunchCore(installation, path, mode, loadModel, justSaved));
+
+    private Guid LaunchCore(Installation installation, string path, OpenMode mode, Action<cOAPI> loadModel, bool justSaved)
     {
         // Use our own API handle. The globally active object can belong to another engineer.
         var priorPids = ProductPids(installation.Product);
@@ -158,7 +161,9 @@ public sealed class CsiSessions : IDisposable
                 if (application != null) CsiSession.Check(application.ApplicationExit(false), "Close failed session");
             }, "Could not close failed session");
             if (failure is OperationCanceledException) throw;
-            throw new McpException($"{installation.Id} '{path}': {failure.Message}", failure);
+            var remaining = ProductPids(installation.Product).Except(priorPids).ToArray();
+            string recovery = remaining.Length == 0 ? "" : $" Possible residual {installation.Product} processes: {string.Join(", ", remaining)}. Inspect and close only the failed instance; running processes still count toward the instance limit.";
+            throw new McpException($"{installation.Id} '{path}': {failure.Message}{recovery}", failure);
         }
     }
 
@@ -175,28 +180,59 @@ public sealed class CsiSessions : IDisposable
     private CsiSession Get(Guid id) => _sessions.TryGetValue(id, out var session)
         ? session : throw new McpException($"Unknown or closed session {id}.");
 
+    private CsiSession GetLive(Guid id)
+    {
+        var session = Get(id);
+        if (session.IsStale) throw new McpException($"CSI process for session {id} has exited. Close the stale session and reopen the model; unsaved edits may be lost.");
+        return session;
+    }
+
+    internal Task<Guid> SwitchAsync(Guid sessionId, string modelPath, OpenMode mode, bool saveChanges, CancellationToken cancellationToken) =>
+        _sta.InvokeAsync(() =>
+        {
+            var session = GetLive(sessionId);
+            string path = Path.GetFullPath(modelPath);
+            var plan = ModelOpenPlan.Prepare(path, ModelFileVersion.Read(path), session.InstallationId, mode, [session.Installation]);
+            if (plan.IsUpgrade) throw new McpException("Switching requires a matching model version. Use open_model for an authorized upgrade.");
+            if (_sessions.Values.Any(s => s.Id != sessionId && !s.IsStale && mode != OpenMode.ReadOnly &&
+                s.Mode != OpenMode.ReadOnly && StringComparer.OrdinalIgnoreCase.Equals(s.ModelPath, path)))
+                throw new McpException("The destination already has a save-capable session.");
+            session.SwitchModel(path, mode, saveChanges, plan);
+            return sessionId;
+        }, cancellationToken);
+
     // The registry identifies the model this server opened without attaching to an active desktop window.
     public Task<SessionInfo[]> ListAsync(CancellationToken cancellationToken = default) => _sta.InvokeAsync(() =>
-        _sessions.Values.Select(s => new SessionInfo(s.Id, s.ModelPath, s.InstallationId, s.Product, s.Mode,
-            s.ProcessId == 0 ? null : s.ProcessId, s.Integrity, s.IntegrityDetail)).ToArray(), cancellationToken);
+        _sessions.Values.Select(s =>
+        {
+            bool stale = s.IsStale;
+            return new SessionInfo(s.Id, s.ModelPath, s.InstallationId, s.Product, s.Mode,
+                s.ProcessId == 0 ? null : s.ProcessId, stale ? ModelIntegrity.Uncertain : s.Integrity,
+                stale ? "CSI process exited; close stale session and reopen the model." : s.IntegrityDetail, stale);
+        }).ToArray(), cancellationToken);
 
     internal Task<T> InvokeAsync<T>(Guid sessionId, Func<CsiSession, T> action, CancellationToken cancellationToken = default) => _sta.InvokeAsync(() =>
     {
-        var session = Get(sessionId);
+        var session = GetLive(sessionId);
         session.CheckModelPath();
         cancellationToken.ThrowIfCancellationRequested();
         return action(session);
     }, cancellationToken);
 
+    internal Task<AnalysisRunResult> RefreshAnalysisAsync(Guid sessionId, CancellationToken cancellationToken) =>
+        _sta.InvokeAsync(() => GetLive(sessionId).RefreshAnalysis(), cancellationToken);
+
     public Task CloseAsync(Guid sessionId, bool? saveChanges = null, CancellationToken cancellationToken = default) => _sta.InvokeAsync(() =>
     {
-        Get(sessionId).Close(saveChanges);
+        var session = Get(sessionId);
+        if (!session.IsStale) session.Close(saveChanges);
+        else if (saveChanges == true) throw new McpException("Cannot save an exited CSI process. Close with saveChanges false to remove the stale session.");
         return _sessions.Remove(sessionId);
     }, cancellationToken);
 
     public Task ShowForRecoveryAsync(Guid sessionId, CancellationToken cancellationToken = default) => _sta.InvokeAsync(() =>
     {
-        Get(sessionId).ShowForRecovery();
+        GetLive(sessionId).ShowForRecovery();
         return true;
     }, cancellationToken);
 
@@ -208,6 +244,7 @@ public sealed class CsiSessions : IDisposable
             {
                 foreach (var session in _sessions.Values)
                 {
+                    if (session.IsStale) continue;
                     try { session.Close(); }
                     catch (Exception ex)
                     {

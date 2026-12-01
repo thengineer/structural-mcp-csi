@@ -13,8 +13,9 @@ public sealed record ResultSelections(string[] Cases, string[] Combos, string[] 
 public sealed record TableInfo(string TableKey, string DisplayName);
 public sealed record TableField(string FieldKey, string DisplayName, string? Units, bool? IsImportable);
 public sealed record TableExport(string TableKey, string CsvPath, int RowCount);
+public sealed record SkippedImportRows(string TableKey, string[] MissingNames, int SubmittedRows, int ReadBackRows);
 public sealed record TableApplyResult(int ReturnCode, int FatalErrors, int Errors, int Warnings,
-    int InformationMessages, string ImportLogPath, string[] VerifiedTableKeys, string[] UnverifiedTableKeys);
+    int InformationMessages, string ImportLogPath, string[] VerifiedTableKeys, string[] UnverifiedTableKeys, SkippedImportRows[]? SkippedRows = null);
 
 internal sealed record EditSnapshot(Guid SessionId, string CsvPath, string TableKey, int TableVersion,
     string[] FieldKeys, ModelUnits PresentUnits, string BaselineHash);

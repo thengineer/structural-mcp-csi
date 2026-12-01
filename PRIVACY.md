@@ -15,7 +15,7 @@ Routine telemetry does not send IP addresses, geographic location, persistent us
 
 ## Voluntary feedback
 
-The `request_feature` tool saves feature requests locally. When the user explicitly approves sharing the exact text and telemetry is enabled, CSI-MCP also queues a feature-request event containing the request ID, goal, gap, needed outcome, optional example, server version, product identifier, timestamp and temporary telemetry session ID. Only describe missing product functionality. Do not include personal details, confidential or project-specific information. Cloud feedback fields are limited to 4,000 characters each; detected literal IP addresses are not shared. Local feedback may contain additional caller-supplied information, including a local CSI model session ID; that identifier and the local file path are not transmitted. The local file can be deleted by the user. No existing local feedback is uploaded automatically.
+The `request_feature` tool submits a feature-request event only after the user explicitly approves sharing the exact text and telemetry is enabled. The event contains the request ID, goal, gap, needed outcome, optional example, server version, product identifier, timestamp and temporary telemetry session ID. Only describe missing product functionality. Do not include personal details, confidential or project-specific information. Feedback fields are limited to 4,000 characters each; detected literal IP addresses are rejected. Successful HTTP acceptance is reported, and a local receipt is saved when possible. A local CSI model session ID and the local file path are not transmitted. The local receipt file can be deleted by the user. There is no local-only submission option; failed or unapproved submissions do not create local requests. No existing local feedback is uploaded automatically.
 
 ## Opt out
 
@@ -32,7 +32,7 @@ For Codex, add this setting to the existing server entry in `~/.codex/config.tom
 CSI_MCP_TELEMETRY_ENABLED = "false"
 ```
 
-Opting out stops both analytics and cloud feedback without affecting engineering functionality or local feedback storage. Telemetry is not queued to disk. Delivery may be lost during outages or abrupt shutdown.
+Opting out stops both analytics and feedback submission without affecting engineering functionality or deleting existing local receipts. Routine telemetry is not queued to disk; delivery may be lost during outages or abrupt shutdown. Feedback submissions report whether HTTP acceptance was confirmed.
 
 ## Processing, storage and retention
 

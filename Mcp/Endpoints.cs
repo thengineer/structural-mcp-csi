@@ -45,9 +45,33 @@ public sealed class ModelTools(CsiSessions sessions)
         sessions.OpenAsync(installationId, modelPath, mode, visible,
             (plan, token) => UpgradeConfirmation.RequestAsync(server, plan, token), cancellationToken);
 
-    [McpServerTool(Name = "run_analysis", ReadOnly = false, Destructive = true), Description("Run the model's configured analysis cases and return their CSI statuses. Requires ReadOnlyWithAnalysis or ReadWrite.")]
-    public Task<AnalysisCaseStatus[]> RunAnalysisAsync(Guid sessionId, CancellationToken cancellationToken = default) =>
+    [McpServerTool(Name = "run_analysis", ReadOnly = false, Destructive = true), Description("Run configured analysis cases; return CSI return code, case statuses, fresh solver .LOG completion and warning/error diagnostics. Inspect diagnostics even on success. Requires ReadOnlyWithAnalysis or ReadWrite.")]
+    public Task<AnalysisRunResult> RunAnalysisAsync(Guid sessionId, CancellationToken cancellationToken = default) =>
         sessions.InvokeAsync(sessionId, session => session.RunAnalysis(), cancellationToken);
+
+    [McpServerTool(Name = "refresh_analysis", ReadOnly = true, Destructive = false), Description("Recheck case statuses and the solver log for this session's last run without rerunning the solver. Can recover an analysis-only uncertain state when completion is verified.")]
+    public Task<AnalysisRunResult> RefreshAnalysisAsync(Guid sessionId, CancellationToken cancellationToken = default) =>
+        sessions.RefreshAnalysisAsync(sessionId, cancellationToken);
+
+    [McpServerTool(Name = "switch_model", ReadOnly = false, Destructive = true), Description("Open a same-version native model in an existing owned CSI instance, retaining session ID. Explicitly choose saveChanges true to save the old ReadWrite model or false to discard unsaved changes. Does not undo previous saves; use open_model for upgrades. Resets exports and analysis state.")]
+    public Task<Guid> SwitchModelAsync(Guid sessionId, string modelPath, OpenMode mode, bool saveChanges, CancellationToken cancellationToken = default) =>
+        sessions.SwitchAsync(sessionId, modelPath, mode, saveChanges, cancellationToken);
+
+    [McpServerTool(Name = "set_present_units", ReadOnly = false, Destructive = false), Description("Set CSI API present units (not the GUI unit display). Choose suitable units for precision before exporting/editing tables. Invalidates existing ForEditing exports; re-export them before applying edits.")]
+    public Task<ModelUnits> SetPresentUnitsAsync(Guid sessionId, eUnits units, CancellationToken cancellationToken = default) =>
+        sessions.InvokeAsync(sessionId, session => session.SetPresentUnits(units), cancellationToken);
+
+    [McpServerTool(Name = "set_story_definitions", ReadOnly = false, Destructive = true), Description("ETABS only: replace story layout before adding geometry, with a base elevation and distinct named stories ordered bottom to top, each with a positive height in present units. Stories are master stories with no splices. ReadWrite, unlocked model required. Returns verified elevations and heights.")]
+    public Task<StoryLayout> SetStoryDefinitionsAsync(Guid sessionId, double baseElevation, StoryDefinition[] stories, CancellationToken cancellationToken = default) =>
+        sessions.InvokeAsync(sessionId, session => ModelAssignments.SetStories(session, baseElevation, stories), cancellationToken);
+
+    [McpServerTool(Name = "set_frame_design_procedure", ReadOnly = false, Destructive = false), Description("ETABS only: explicitly assign a design procedure (e.g. SteelFrame rather than CompositeBeam) to exact frame unique names. Requires ReadWrite and verifies each assignment.")]
+    public Task<FrameProcedureAssignment[]> SetFrameDesignProcedureAsync(Guid sessionId, string[] frames, FrameDesignProcedure procedure, CancellationToken cancellationToken = default) =>
+        sessions.InvokeAsync(sessionId, session => ModelAssignments.SetDesignProcedure(session, frames, procedure), cancellationToken);
+
+    [McpServerTool(Name = "set_steel_design_overwrites", ReadOnly = false, Destructive = false), Description("Set and verify named AISC 360-22 steel frame overwrites on exact frame unique names. Requires active AISC 360-22 steel design code and ReadWrite. Unbraced lengths are ratios; absolute deflection limits and camber use present length units. ConsiderDeflection: 0 default, 1 no, 2 yes. DeflectionCheckType: 0 default, 1 ratio, 2 absolute, 3 both. Zero commonly means program-determined, but zero deflection limits disable that check.")]
+    public Task<SteelOverwriteResult[]> SetSteelDesignOverwritesAsync(Guid sessionId, string[] frames, SteelOverwrite[] overwrites, CancellationToken cancellationToken = default) =>
+        sessions.InvokeAsync(sessionId, session => ModelAssignments.SetSteelOverwrites(session, frames, overwrites), cancellationToken);
 
     [McpServerTool(Name = "run_design", ReadOnly = false, Destructive = true), Description("Run configured CSI designs in ReadWrite and return each procedure's status. Supply all, one family, or an array of steel, concrete, composite-beam, composite-column, concrete-shell, concrete-slab, aluminum, cold-formed. For ETABS concrete-slab, stories optionally lists exact story names and defaults to all eligible stories. Other design families keep their model-wide scope.")]
     public Task<DesignOutcome[]> RunDesignAsync(Guid sessionId, JsonElement types, string[]? stories = null, CancellationToken cancellationToken = default)
@@ -62,7 +86,7 @@ public sealed class ModelTools(CsiSessions sessions)
         return sessions.InvokeAsync(sessionId, session => DesignRunner.Run(session, requested, stories, cancellationToken), cancellationToken);
     }
 
-    [McpServerTool(Name = "add_geometry", ReadOnly = false, Destructive = false), Description("Add points, frames, and areas from a tab-separated geometry file to an unlocked ReadWrite model. Returns the resolved file path. See csi://geometry/schema.")]
+    [McpServerTool(Name = "add_geometry", ReadOnly = false, Destructive = true), Description("Primary route for creating shared points, frames and areas; prefer this over editing connectivity tables. Add from a TSV to an unlocked ReadWrite model, verify, save the native model immediately, and return the resolved TSV path. Read resource server csi-mcp, URI csi://geometry/schema. Minimal example (literal tabs/newlines): [units]\\nft\\n[nodes]\\n0\\t0\\t0\\t_\\t_\\n10\\t0\\t0\\t_\\t_\\n[frames]\\n1\\t2\\t_\\tDefault (section must exist).")]
     public Task<string> AddGeometryAsync(Guid sessionId, string path, CancellationToken cancellationToken = default) =>
         sessions.InvokeAsync(sessionId, session => GeometryImport.Add(session, path, cancellationToken), cancellationToken);
 
@@ -84,14 +108,14 @@ public sealed class DatabaseTools(CsiSessions sessions)
     public Task<ResultSelections> ListResultSelectionsAsync(Guid sessionId, CancellationToken cancellationToken = default) =>
         sessions.InvokeAsync(sessionId, session => ResultDisplay.ListSelections(session.SapModel), cancellationToken);
 
-    [McpServerTool(Name = "read_database", ReadOnly = false, Destructive = true), Description("Export table keys as CSVs. ForEditing requires ReadWrite. Display supports cases and combos (exact names; specifying either excludes the omitted category), groups (union), and envelope: None for individual steps, ByCase or AcrossCases for component min/max with governing case and step. Omitting envelope keeps CSI's display options. For other response schemas specify valueFields and locationFields; [] denotes a global location.")]
+    [McpServerTool(Name = "read_database", ReadOnly = false, Destructive = true), Description("Export table keys as CSVs. ForEditing requires ReadWrite. Prefer add_geometry for creating new shared points, frames and areas rather than editing connectivity tables. Display supports cases and combos (exact names; specifying either excludes the omitted category), groups (union), and envelope: None for individual steps, ByCase or AcrossCases for component min/max with governing case and step. Omitting envelope keeps CSI's display options. For other response schemas specify valueFields and locationFields; [] denotes a global location.")]
     public Task<TableExport[]> ReadDatabaseAsync(Guid sessionId, string directory, string[] tableKeys,
         TableReadMode mode = TableReadMode.Display, string[]? cases = null, string[]? combos = null, string[]? groups = null,
         ResultEnvelope? envelope = null, string[]? valueFields = null, string[]? locationFields = null, CancellationToken cancellationToken = default) =>
         sessions.InvokeAsync(sessionId, session => CsiTableExchange.ReadDatabase(session, directory, tableKeys, mode,
             new(cases, combos, groups, envelope, valueFields, locationFields), cancellationToken), cancellationToken);
 
-    [McpServerTool(Name = "apply_database", ReadOnly = false, Destructive = true), Description("Apply edited CSVs from a ForEditing export in this session. Use the original directory and table keys. Inspect CSI errors, warnings, and unverifiedTableKeys before accepting changes.")]
+    [McpServerTool(Name = "apply_database", ReadOnly = false, Destructive = true), Description("Apply edited CSVs from a ForEditing export in this session. Use the original directory and table keys. Inspect CSI errors, warnings, and unverifiedTableKeys before accepting changes. ETABS user-coefficient auto-seismic patterns: define named Seismic patterns first, then import the User Coefficient table with IsAuto=No; IsAuto=Yes may silently skip rows. See csi://knowledge/table-import-notes.")]
     public Task<TableApplyResult> ApplyDatabaseAsync(Guid sessionId, string directory, string[] tableKeys, CancellationToken cancellationToken = default) =>
         sessions.InvokeAsync(sessionId, session => CsiTableExchange.ApplyDatabase(session, directory, tableKeys, cancellationToken), cancellationToken);
 }
@@ -99,6 +123,21 @@ public sealed class DatabaseTools(CsiSessions sessions)
 [McpServerToolType, McpServerResourceType]
 public sealed class CatalogEndpoints(TableCatalog catalog, CsiSessions sessions)
 {
+    [McpServerResource(Name = "table_import_notes", UriTemplate = "csi://knowledge/table-import-notes", MimeType = "text/markdown"), Description("Known CSI table import pitfalls and examples.")]
+    public static string TableImportNotes() => """
+        # ETABS table import notes
+
+        For user-coefficient seismic patterns, first define the named Seismic load pattern with IsAuto=No, then export and edit `Load Pattern Definitions - Auto Seismic - User Coefficient` with IsAuto=No. This is an observed ETABS 23 workflow, not a general meaning of IsAuto. The Yes variant may silently skip rows. Start from the actual ForEditing CSV header; match its exact columns. An illustrative X-only row for an existing EQX pattern and Roof/Base story names:
+
+        ```csv
+        Name,IsAuto,XDir,XDirPlusE,XDirMinusE,YDir,YDirPlusE,YDirMinusE,EccRatio,TopStory,BotStory,OverStory,OverDiaph,OverEcc,C,K
+        EQX,No,Yes,No,No,No,No,No,0,Roof,Base,,,,0.1,1
+        ```
+
+        Adapt the direction flags, eccentricity, story names and coefficients to the model; the numbers are illustrative, not an engineering recommendation. The full example has not been live-verified. Verify imports by reading them back; missing pattern names are reported in skippedRows.
+
+        ETABS `Group Assignments` uses ObjectType=Line for frame objects, not Frame or Beam.
+        """;
     [McpServerTool(Name = "list_installations", ReadOnly = true, Destructive = false), Description("List installed CSI products, installation IDs, product releases and executable versions for opening or creating models.")]
     public static InstallationInfo[] ListInstallations() => Installation.List();
 

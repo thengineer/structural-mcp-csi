@@ -59,10 +59,10 @@ public class TelemetryTests
             telemetry.RecordToolCall("list_sessions", 25.25, ToolOutcome.Success);
             telemetry.RecordToolCall("run_analysis", 50, ToolOutcome.Error);
             telemetry.RecordToolCall("close_model", 2, ToolOutcome.Cancelled);
-            Assert.False(telemetry.RecordFeedback(requestId, "goal", "gap", "outcome", null, false));
-            Assert.False(telemetry.RecordFeedback(requestId, "goal", "gap", "192.0.2.1", null, true));
-            Assert.False(telemetry.RecordFeedback(requestId, "goal", "gap", "2001:db8::1", null, true));
-            Assert.True(telemetry.RecordFeedback(requestId, "generic goal", "gap", "outcome", "example", true));
+            await Assert.ThrowsAsync<ModelContextProtocol.McpException>(() => telemetry.SubmitFeedbackAsync(requestId, "goal", "gap", "outcome", null, false, default));
+            await Assert.ThrowsAsync<ModelContextProtocol.McpException>(() => telemetry.SubmitFeedbackAsync(requestId, "goal", "gap", "192.0.2.1", null, true, default));
+            await Assert.ThrowsAsync<ModelContextProtocol.McpException>(() => telemetry.SubmitFeedbackAsync(requestId, "goal", "gap", "2001:db8::1", null, true, default));
+            await telemetry.SubmitFeedbackAsync(requestId, "generic goal", "gap", "outcome", "example", true, default);
             await telemetry.StopAsync(default);
         }
         var events = Events(handler);
@@ -83,7 +83,7 @@ public class TelemetryTests
         }
         var ids = events.Select(e => e.GetProperty("properties").GetProperty("distinct_id").GetString()).Distinct().ToArray();
         Assert.Single(ids);
-        Assert.Equal(new[] { "success", "error", "cancelled" }, events.Take(3).Select(e => e.GetProperty("properties").GetProperty("outcome").GetString()));
+        Assert.Equal(new[] { "success", "error", "cancelled" }, events.Where(e => e.GetProperty("event").GetString() == "mcp_tool_call").Select(e => e.GetProperty("properties").GetProperty("outcome").GetString()));
         using var next = NewService(client);
         await next.StartAsync(default);
         next.RecordToolCall("list_sessions", 1, ToolOutcome.Success);
@@ -99,9 +99,23 @@ public class TelemetryTests
         using var telemetry = NewService(client, "false");
         await telemetry.StartAsync(default);
         telemetry.RecordToolCall("list_sessions", 1, ToolOutcome.Success);
-        Assert.False(telemetry.RecordFeedback(Guid.NewGuid(), "goal", "gap", "outcome", null, true));
+        await Assert.ThrowsAsync<ModelContextProtocol.McpException>(() => telemetry.SubmitFeedbackAsync(Guid.NewGuid(), "goal", "gap", "outcome", null, true, default));
         await telemetry.StopAsync(default);
         Assert.Empty(handler.Bodies);
+    }
+
+    [Fact]
+    public async Task FeedbackRequiresConsentAndConfirmedDelivery()
+    {
+        using var handler = new CaptureHandler { Fail = true };
+        using var client = new HttpClient(handler);
+        using var telemetry = NewService(client);
+        var id = Guid.NewGuid();
+        await Assert.ThrowsAsync<ModelContextProtocol.McpException>(() => telemetry.SubmitFeedbackAsync(id, "goal", "gap", "outcome", null, false, default));
+        Assert.Empty(handler.Bodies);
+        var failure = await Assert.ThrowsAsync<ModelContextProtocol.McpException>(() => telemetry.SubmitFeedbackAsync(id, "goal", "gap", "outcome", null, true, default));
+        Assert.Contains("delivery was not confirmed", failure.Message);
+        Assert.Single(handler.Bodies);
     }
 
     [Fact]

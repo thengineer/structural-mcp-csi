@@ -8,7 +8,7 @@ namespace CsiMcp;
 public enum ModelIntegrity { Ready, Modified, Uncertain }
 
 public sealed record SessionInfo(Guid SessionId, string ModelPath, string InstallationId, string Product, OpenMode Mode,
-    int? ProcessId, ModelIntegrity Integrity = ModelIntegrity.Ready, string? IntegrityDetail = null);
+    int? ProcessId, ModelIntegrity Integrity = ModelIntegrity.Ready, string? IntegrityDetail = null, bool IsStale = false);
 public sealed record ModelUnits(string Force, string Length, string Temperature);
 public sealed record ModelInfo(Guid SessionId, string ModelPath, string InstallationId, string Product, string ProductVersion,
     OpenMode Mode, ModelUnits Units, bool IsLocked, AnalysisCaseStatus[] Cases, string[]? StoryNames,
@@ -23,20 +23,82 @@ internal sealed class CsiSession(cOAPI application, Installation installation, s
     public Guid Id { get; } = Guid.NewGuid();
     public string InstallationId => installation.Id;
     public string Product => installation.Product;
-    public string ModelPath => modelPath;
-    public OpenMode Mode => mode;
+    public string ModelPath { get; private set; } = modelPath;
+    public OpenMode Mode { get; private set; } = mode;
     public int ProcessId => processId;
-    public cSapModel SapModel { get; } = application.SapModel;
+    public cSapModel SapModel { get; private set; } = application.SapModel;
     public ModelIntegrity Integrity { get; private set; }
     public string? IntegrityDetail { get; private set; }
+    internal Installation Installation => installation;
+    private readonly DateTime? _processStarted = InstanceLimit.ProcessStartTime(processId);
+    internal bool IsStale => ProcessId != 0 && InstanceLimit.HasExited(ProcessId, _processStarted);
 
-    internal void MarkModified()
+    internal void InvalidateExports() => _exports.Clear();
+
+    internal void Save()
     {
+        RequireEditAccess();
+        CheckModelPath();
+        Check(SapModel.File.Save(ModelPath), $"Save {ModelPath}");
+        CheckModelPath(allowEtabsTextBackup: true);
+    }
+
+    internal ModelUnits SetPresentUnits(eUnits units)
+    {
+        RequireKnownIntegrity();
+        if (!Enum.IsDefined(units)) throw new McpException("Unknown CSI unit system.");
+        Check(SapModel.SetPresentUnits(units), "Set present units");
+        InvalidateExports();
+        if (SapModel.GetPresentUnits() != units) throw new McpException("CSI did not retain requested present units.");
+        return GetPresentUnits();
+    }
+
+    internal void SwitchModel(string path, OpenMode mode, bool saveChanges, ModelOpenPlan plan)
+    {
+        CheckModelPath();
+        if (saveChanges && Mode != OpenMode.ReadWrite) throw new McpException("Explicit save requires ReadWrite.");
+        string versionText = ""; double versionNumber = 0;
+        Check(SapModel.GetVersion(ref versionText, ref versionNumber), "Read running CSI version");
+        if (!Version.TryParse(versionText, out var running) || running.Build < 0 || running.ToString(3) != plan.Target.ToString(3) ||
+            (running.Revision >= 0 && plan.Target.Revision >= 0 && running != plan.Target))
+            throw new McpException($"Running CSI version '{versionText}' does not match the destination version {plan.Target}.");
+        if (saveChanges)
+        {
+            Check(SapModel.File.Save(ModelPath), $"Save {ModelPath}");
+            CheckModelPath(allowEtabsTextBackup: true);
+        }
+        try
+        {
+            // Restrict switching to same-version files. Prevent an implicit upgrade.
+            using var input = File.OpenRead(path);
+            plan.CheckHeader(ModelFileVersion.Read(input, path));
+            Check(SapModel.File.OpenFile(path), $"Open '{path}' in existing CSI instance");
+            SapModel = _application.SapModel;
+            ModelPath = path;
+            Mode = mode;
+            _etabsTextBackupReported = false;
+            CheckModelPath();
+            InvalidateExports();
+            _lastAnalysis = null;
+            Integrity = ModelIntegrity.Ready;
+            IntegrityDetail = null;
+        }
+        catch (Exception ex)
+        {
+            MarkUncertain($"Model switch outcome could not be verified: {ex.Message}");
+            throw;
+        }
+    }
+
+    internal void MarkModified(bool preserveAnalysis = false)
+    {
+        if (!preserveAnalysis) _lastAnalysis = null;
         if (Integrity != ModelIntegrity.Uncertain) Integrity = ModelIntegrity.Modified;
     }
 
     internal void MarkUncertain(string detail)
     {
+        if (!detail.StartsWith("Analysis outcome", StringComparison.Ordinal)) _lastAnalysis = null;
         Integrity = ModelIntegrity.Uncertain;
         IntegrityDetail ??= detail;
         _exports.Clear();
@@ -96,24 +158,103 @@ internal sealed class CsiSession(cOAPI application, Installation installation, s
         return snapshot;
     }
 
-    public AnalysisCaseStatus[] RunAnalysis()
+    private sealed record AnalysisAttempt(string Path, LogStamp? Before, bool BaselineKnown, int? Code, string[]? Requested, string? Error,
+        AnalysisMessage[]? BeforeMessages);
+    private AnalysisAttempt? _lastAnalysis;
+
+    public AnalysisRunResult RunAnalysis()
     {
         if (Mode == OpenMode.ReadOnly) throw new McpException("ReadOnly sessions cannot run analysis.");
         RequireKnownIntegrity();
         // An opened native model already has a path. CSI may save in place as part of this run.
         // An unconditional File.Save here would also write models that need no pre-analysis save.
+        string log = Path.ChangeExtension(ModelPath, ".LOG");
+        LogStamp? before = null;
+        bool baselineKnown = false;
+        try { before = AnalysisLog.Stamp(log); baselineKnown = true; } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        string[]? requested = null;
         try
         {
-            Check(SapModel.Analyze.RunAnalysis(), "Run analysis");
-            var statuses = ReadCaseStatus();
-            MarkModified();
-            return statuses;
+            int count = 0; string[] names = []; bool[] flags = [];
+            Check(SapModel.Analyze.GetRunCaseFlag(ref count, ref names, ref flags), "Read analysis run flags");
+            requested = names.Take(count).Where((_, i) => flags[i]).ToArray();
         }
-        catch (Exception ex)
+        catch (Exception) { /* Return diagnostics even if CSI does not expose flags. */ }
+        int? code = null;
+        string? error = null;
+        AnalysisMessage[]? beforeMessages = null;
+        try { beforeMessages = ReadAnalysisMessages(); } catch (Exception) { /* optional source */ }
+        try { code = SapModel.Analyze.RunAnalysis(); }
+        catch (Exception ex) { error = ex.Message; }
+        _lastAnalysis = new(log, before, baselineKnown, code, requested, error, beforeMessages);
+        return RefreshAnalysis();
+    }
+
+    public AnalysisRunResult RefreshAnalysis()
+    {
+        var attempt = _lastAnalysis ?? throw new McpException("No analysis has been run in this session.");
+        var messages = new List<string>();
+        if (attempt.Error != null) messages.Add(attempt.Error);
+        AnalysisCaseStatus[] cases = [];
+        bool statusKnown = false, fresh = false, complete = false;
+        SolverDiagnostic[] diagnostics = [];
+        AnalysisMessage[] analysisMessages = [];
+        try { CheckModelPath(allowEtabsTextBackup: true); cases = ReadCaseStatus(); statusKnown = true; }
+        catch (Exception ex) { messages.Add($"Case status unavailable: {ex.Message}"); }
+        try
         {
-            MarkUncertain($"Analysis outcome could not be verified: {ex.Message}");
-            throw;
+            var after = AnalysisLog.Stamp(attempt.Path);
+            fresh = attempt.BaselineKnown && after != null && (attempt.Before == null || after.Hash != attempt.Before.Hash);
+            if (fresh)
+            {
+                var parsed = AnalysisLog.ReadFresh(attempt.Path, attempt.Before);
+                complete = parsed.Complete;
+                diagnostics = parsed.Diagnostics;
+            }
+            else messages.Add("No fresh solver log detected; previous logs are not used as evidence.");
         }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { messages.Add($"Solver log unavailable: {ex.Message}"); }
+        if (attempt.BeforeMessages != null && statusKnown)
+        {
+            try { analysisMessages = ReadAnalysisMessages().Except(attempt.BeforeMessages).ToArray(); }
+            catch (Exception ex) { messages.Add($"Analysis Messages table unavailable: {ex.Message}"); }
+        }
+        bool allFinished = statusKnown && attempt.Requested != null && attempt.Requested.All(name =>
+            cases.Any(c => c.CaseName == name && c.Status == "Finished"));
+        bool hasErrors = diagnostics.Any(d => d.Severity == "Error") || analysisMessages.Any(m =>
+            m.Type.Contains("error", StringComparison.OrdinalIgnoreCase) || m.Type.Contains("fatal", StringComparison.OrdinalIgnoreCase));
+        bool verified = statusKnown && (allFinished || (attempt.Code == 0 && attempt.Requested == null)) &&
+            (attempt.Code == 0 || (complete && attempt.Requested is { Length: > 0 })) && !hasErrors;
+        if (verified)
+        {
+            if (Integrity == ModelIntegrity.Uncertain && IntegrityDetail?.StartsWith("Analysis outcome", StringComparison.Ordinal) == true)
+            { Integrity = ModelIntegrity.Modified; IntegrityDetail = null; }
+            else MarkModified(preserveAnalysis: true);
+        }
+        else MarkUncertain("Analysis outcome could not be verified. Inspect diagnostics and refresh_analysis before making further changes.");
+        string outcome = !verified ? "Unverified" : attempt.Code != 0 ? "CompletedWithApiError" :
+            diagnostics.Length > 0 || analysisMessages.Length > 0 ? "CompletedWithDiagnostics" : "Completed";
+        return new(attempt.Code, outcome, complete, fresh, attempt.Path, cases, diagnostics, messages.Count == 0 ? null : string.Join("; ", messages),
+            analysisMessages, attempt.Requested);
+    }
+
+    private AnalysisMessage[] ReadAnalysisMessages()
+    {
+        int version = 0, count = 0;
+        string[] requested = [""], fields = [], values = [];
+        Check(SapModel.DatabaseTables.GetTableForDisplayArray("Analysis Messages", ref requested, "", ref version, ref fields, ref count, ref values),
+            "Read Analysis Messages table");
+        if (count == 0) return [];
+        int type = Array.IndexOf(fields, "Type"), message = Array.IndexOf(fields, "Message");
+        if (type < 0 || message < 0 || values.Length != count * fields.Length) throw new McpException("Unexpected Analysis Messages schema.");
+        string? Value(int row, string name)
+        {
+            int col = Array.IndexOf(fields, name);
+            return col < 0 ? null : values[row * fields.Length + col];
+        }
+        return Enumerable.Range(0, count).Select(row => new AnalysisMessage(Value(row, "Type") ?? "", Value(row, "Message") ?? "",
+            Value(row, "LoadCase"), Value(row, "Operation"), Value(row, "ElmType"), Value(row, "ElmName"), Value(row, "SerialRun"),
+            Value(row, "TagRun"), Value(row, "DateTime"))).ToArray();
     }
 
     private AnalysisCaseStatus[] ReadCaseStatus()

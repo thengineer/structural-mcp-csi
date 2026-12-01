@@ -48,8 +48,8 @@ internal sealed class GeometryFile
                     case "[nodes]" when f.Length == 5:
                         geometry.Nodes.Add(new(Number(f[0]), Number(f[1]), Number(f[2]), Name(f[3]), Mask(f[4])));
                         break;
-                    case "[frames]" when f.Length is 5 or 6:
-                        geometry.Frames.Add(new(f[0], f[1], Name(f[2]), Section(f[3]), Mask(f[4]), Mask(f[^1])));
+                    case "[frames]" when f.Length is 4 or 5 or 6:
+                        geometry.Frames.Add(new(f[0], f[1], Name(f[2]), Section(f[3]), f.Length == 4 ? null : Mask(f[4]), f.Length == 4 ? null : Mask(f[^1])));
                         break;
                     case "[areas]" when f.Length >= 5:
                         geometry.Areas.Add(new(Name(f[0]), Section(f[1]), f[2..]));

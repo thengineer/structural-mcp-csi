@@ -166,7 +166,6 @@ internal static class GeometryImport
             }
             File.Move(stage, output);
             if (undo.Count > 0) session.MarkModified();
-            return output;
         }
         catch (Exception failure)
         {
@@ -185,6 +184,15 @@ internal static class GeometryImport
             throw new McpException($"Geometry import failed: {failure.Message}.{detail}", failure);
         }
         finally { Cleanup.DeleteTemporaryFile(stage); }
+        // Saving is a separate commit boundary: do not roll back verified geometry
+        // if CSI may already have persisted it, or delete the resolved read-back.
+        try { session.Save(); }
+        catch (Exception ex)
+        {
+            session.MarkUncertain($"Geometry inserted; save outcome could not be verified: {ex.Message}. Resolved geometry: {output}");
+            throw new McpException(session.IntegrityDetail!, ex);
+        }
+        return output;
     }
 
     private static void ValidateRequestedNames(IEnumerable<string> requested, HashSet<string> existing, string kind)

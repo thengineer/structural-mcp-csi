@@ -18,6 +18,10 @@ Cancelled table exports can leave already completed CSVs in their destination fo
 | `Modified` | A session operation applied changes without detecting an integrity issue. This is not a disk-dirty flag: CSI analysis can save automatically. |
 | `Uncertain` | A mutation, read-back, rollback, or settings restoration failed and the resulting state could not be established. |
 
+`isStale` on `list_sessions` identifies an exited owned process. Close a stale
+session without saving to remove it from the registry, then reopen the model.
+Unsaved changes may be lost. The server does not forcibly terminate CSI processes.
+
 These are server-observed operation states, not independent structural validation.
 Manual changes in a CSI window are not tracked by this mechanism.
 
@@ -34,7 +38,25 @@ available, except operations that need to change settings or stage table edits.
 3. After review, call `close_model` with `saveChanges: true` to accept and save the
    current state of a ReadWrite model, or `saveChanges: false` to close without an
    additional save. The latter discards unsaved changes; it cannot undo earlier
-   solver saves or other already-persisted writes. Reopen the model for further work.
+   solver saves, `add_geometry` saves, or other already-persisted writes. Reopen the model for further work.
+
+`run_analysis` returns CSI return code, all case statuses, configured cases,
+fresh `.LOG` completion and diagnostics, and newly observed Analysis Messages
+when available. `refresh_analysis` rechecks those sources without rerunning the
+solver; verified completion can clear an analysis-only uncertain state. A solver
+completion marker does not guarantee engineering validity. Review warnings and errors.
+
+`switch_model` reuses an owned instance for a matching native model version.
+Explicitly specify `saveChanges` for the current model and the new open mode.
+Old editing exports and analysis diagnostics are invalidated. Upgrades still
+require the existing `open_model` confirmation workflow.
+
+Set `CSI_MCP_MAX_INSTANCES` to a positive integer (default `3`) to limit the
+number of CSI application processes across products. CSI-MCP serializes launches
+across servers in the Windows logon session and refuses additional launches when
+the cap is reached. Manually launched or orphaned CSI processes also count while
+running; exited processes do not consume a slot. The server never kills an
+unidentified process to free a slot.
 
 Normal ReadWrite sessions continue to save by default on close. ReadOnly and
 ReadOnlyWithAnalysis sessions cannot explicitly save through `close_model`.

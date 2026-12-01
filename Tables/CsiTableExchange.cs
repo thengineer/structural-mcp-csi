@@ -148,6 +148,7 @@ internal static class CsiTableExchange
             logFile.WriteLine(log);
             var verified = new List<string>();
             var unverified = new List<string>();
+            var skipped = new List<SkippedImportRows>();
             foreach (var item in pending)
             {
                 try
@@ -158,7 +159,16 @@ internal static class CsiTableExchange
                         verified.Add(item.Key);
                         continue;
                     }
-                    logFile.WriteLine($"Read-back differs for '{item.Key}'.");
+                    logFile.WriteLine($"Read-back differs for '{item.Key}' (submitted {item.Data.RowCount}, read back {actual.RowCount} rows).");
+                    if (item.Key == "Load Pattern Definitions - Auto Seismic - User Coefficient")
+                    {
+                        var missing = MissingUserCoefficientPatterns(item.Data, actual);
+                        if (missing.Length > 0 || actual.RowCount < item.Data.RowCount)
+                        {
+                            skipped.Add(new(item.Key, missing, item.Data.RowCount, actual.RowCount));
+                            logFile.WriteLine($"Potentially skipped user-coefficient patterns: {string.Join(", ", missing)}. Define the Seismic patterns first and use IsAuto=No; see csi://knowledge/table-import-notes.");
+                        }
+                    }
                 }
                 catch (Exception ex) { logFile.WriteLine($"Read-back failed for '{item.Key}': {ex.Message}"); }
                 unverified.Add(item.Key);
@@ -167,12 +177,22 @@ internal static class CsiTableExchange
                 throw new McpException($"CSI apply was interrupted. Verified {verified.Count} of {pending.Count} tables. See {logPath} before retrying.", applyFailure);
             outcomeKnown = code == 0 && fatal == 0 && errors == 0 && unverified.Count == 0;
             if (outcomeKnown) session.MarkModified();
-            return new(code, fatal, errors, warnings, info, logPath, verified.ToArray(), unverified.ToArray());
+            return new(code, fatal, errors, warnings, info, logPath, verified.ToArray(), unverified.ToArray(), skipped.ToArray());
         }
         finally
         {
             if (!outcomeKnown) session.MarkUncertain($"Table apply outcome was not fully verified. See '{logPath}'.");
         }
+    }
+
+    internal static string[] MissingUserCoefficientPatterns(TableData expected, TableData actual)
+    {
+        static IEnumerable<string> Names(TableData data)
+        {
+            int col = Array.IndexOf(data.FieldKeys, "Name");
+            return col < 0 ? [] : Enumerable.Range(0, data.RowCount).Select(row => data.Cells[row * data.FieldKeys.Length + col]).Where(s => !string.IsNullOrWhiteSpace(s));
+        }
+        return Names(expected).Except(Names(actual), StringComparer.Ordinal).Distinct().ToArray();
     }
 
     private static void ValidateSelection(CsiSession session, string[] keys, bool editing)
