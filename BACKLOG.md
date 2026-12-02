@@ -70,6 +70,21 @@ Dependabot proposes updating CsvHelper from 33.1.0 to 34.1.0, a major version. C
 
 ## Later
 
+### CSI-014 · Install from the VS Code MCP gallery
+
+VS Code's MCP gallery lists servers from the official MCP Registry. It installs only npm, PyPI, Docker, NuGet and remote packages, so it cannot install the `.mcpb` package this server publishes. It fails with "Unsupported MCP server package registry type". For a .NET server, the supported route is a NuGet tool package (`PackageType McpServer`, `.mcp/server.json`) that VS Code runs with `dnx`.
+
+That needs a plain `net8.0` (or later) target. `dotnet pack` with `PackAsTool` fails with NETSDK1146 on `net8.0-windows`, and .NET tools cannot use WinForms or WPF. Screenshots (`Windows/WindowCapture.cs`) and dialog handling (`Windows/SlabStoryDialog.cs`) would need to use Win32 and COM interop directly instead.
+
+Trade-offs to weigh first:
+- Users need the .NET 10 SDK installed for `dnx`.
+- Publishing needs a nuget.org account, set up with Trusted Publishing.
+- The registry verifies ownership through an `mcp-name: io.github.thengineer/structural-mcp-csi` line in the package README.
+
+Until then, the README's "Install in VS Code" link (`vscode:mcp/install`) registers the winget-installed command.
+
+**Acceptance check.** A win-x64 self-contained tool package installs and starts with `dnx` on a machine with only the .NET 10 SDK. Screenshots and dialog handling pass the integration tests. The registry entry lists both the `mcpb` and `nuget` packages, and VS Code installs the server from its gallery.
+
 ### CSI-003 · Search and read installed product and API help
 
 An agent needs to answer modeling and API questions using documentation for the selected CSI release.
