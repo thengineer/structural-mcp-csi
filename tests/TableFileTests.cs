@@ -57,4 +57,42 @@ public class TableFileTests
         Assert.False(CsiTableExchange.Matches(first with { Cells = ["001","0.000000000000000000000000000001"] },
             first with { Cells = ["001","0"] }, Fields));
     }
+
+    private static readonly TableField[] Patterns = [
+        new("Name", "Name", null, true), new("Type", "Type", null, true), new("SelfWtMult", "Self Weight", null, true),
+        new("GUID", "GUID", null, true)
+    ];
+
+    private static TableData PatternTable(params string[][] rows) =>
+        new(["Name", "Type", "SelfWtMult", "GUID"], rows.Length, rows.SelectMany(row => row).ToArray());
+
+    [Fact]
+    public void AddedRowWithoutGuidMatchesTheRowCsiCreated()
+    {
+        // CSI-009: CSI assigns the GUID on import, and may return rows in another order.
+        var submitted = PatternTable(["Dead", "Dead", "1", "g-dead"], ["IT_LIVE", "Live", "0", ""]);
+        var readBack = PatternTable(["IT_LIVE", "Live", "0", "g-new"], ["Dead", "Dead", "1", "g-dead"]);
+        Assert.True(CsiTableExchange.Matches(submitted, readBack, Patterns));
+    }
+
+    [Fact]
+    public void AddedRowMustStillMatchOnEveryOtherField()
+    {
+        var submitted = PatternTable(["Dead", "Dead", "1", "g-dead"], ["IT_LIVE", "Live", "0", ""]);
+        Assert.False(CsiTableExchange.Matches(submitted,
+            PatternTable(["Dead", "Dead", "1", "g-dead"], ["IT_LIVE", "Dead", "0", "g-new"]), Patterns));
+        // An existing row cannot stand in for the added one.
+        Assert.False(CsiTableExchange.Matches(submitted,
+            PatternTable(["Dead", "Dead", "1", "g-dead"], ["Dead", "Dead", "1", "g-copy"]), Patterns));
+    }
+
+    [Fact]
+    public void ExistingRowsStillMatchByGuid()
+    {
+        var submitted = PatternTable(["Dead", "Dead", "1", "g-dead"], ["Live", "Live", "0", "g-live"]);
+        Assert.True(CsiTableExchange.Matches(submitted,
+            PatternTable(["Live", "Live", "0", "g-live"], ["Dead", "Dead", "1", "g-dead"]), Patterns));
+        Assert.False(CsiTableExchange.Matches(submitted,
+            PatternTable(["Dead", "Dead", "1", "g-dead"], ["Live", "Live", "0", "g-other"]), Patterns));
+    }
 }

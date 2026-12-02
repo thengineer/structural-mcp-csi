@@ -269,13 +269,29 @@ internal sealed class CsiSession(cOAPI application, Installation installation, s
         })).ToArray();
     }
 
-    public ModelUnits GetPresentUnits()
+    public ModelUnits GetPresentUnits() => ReadPresentUnits(SapModel, "Read present units");
+
+    /// <summary>
+    /// Reads force, length and temperature units. SAP2000 27 returns -100 from GetPresentUnits_2,
+    /// so fall back to the combined unit system and translate its names to the separate enums'.
+    /// </summary>
+    internal static ModelUnits ReadPresentUnits(cSapModel model, string operation)
     {
         eForce force = default;
         eLength length = default;
         eTemperature temperature = default;
-        Check(SapModel.GetPresentUnits_2(ref force, ref length, ref temperature), "Read present units");
-        return new(force.ToString(), length.ToString(), temperature.ToString());
+        int code = model.GetPresentUnits_2(ref force, ref length, ref temperature);
+        if (code == 0) return new(force.ToString(), length.ToString(), temperature.ToString());
+        if (SplitUnits(model.GetPresentUnits()) is { } units) return units;
+        Check(code, operation);
+        throw new McpException($"{operation} failed.");
+    }
+
+    internal static ModelUnits? SplitUnits(eUnits units)
+    {
+        if (!Enum.IsDefined(units) || units.ToString().Split('_') is not [var force, var length, var temperature]) return null;
+        // eUnits abbreviates differently from eForce ("tonf") and eLength ("inch").
+        return new(force == "Ton" ? nameof(eForce.tonf) : force, length == "in" ? nameof(eLength.inch) : length, temperature);
     }
 
     public string[] GetStoryNames()

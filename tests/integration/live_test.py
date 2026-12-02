@@ -67,7 +67,8 @@ class Server:
     """Minimal MCP stdio client with a timeout on every request."""
 
     def __init__(self, exe, log_path):
-        env = dict(os.environ, STRUCTURAL_MCP_CSI_TELEMETRY_ENABLED="false")
+        # Your own CSI windows count toward the server's instance limit; tests use one at a time.
+        env = dict(os.environ, STRUCTURAL_MCP_CSI_TELEMETRY_ENABLED="false", STRUCTURAL_MCP_CSI_MAX_INSTANCES="20")
         self._log = open(log_path, "ab")
         self._process = subprocess.Popen([str(exe)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                          stderr=self._log, text=True, encoding="utf-8", env=env)
