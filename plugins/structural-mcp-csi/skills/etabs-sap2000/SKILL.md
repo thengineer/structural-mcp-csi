@@ -1,0 +1,31 @@
+---
+name: etabs-sap2000
+description: Use for any task involving CSI ETABS or SAP2000 models (.edb, .sdb, .$et, .$2k files), structural analysis or design in ETABS/SAP2000, or the CSI API (CSiAPIv1, ETABSv1, SapModel), such as creating or editing a model, reading or changing database tables, adding geometry, running analysis or design, or extracting results. Prefer the structural-mcp-csi tools over writing COM/API scripts.
+---
+
+# Working with ETABS and SAP2000 through structural-mcp-csi
+
+The `structural-mcp-csi` MCP server drives the user's own licensed ETABS or SAP2000 through CSI's official API. Use its tools instead of writing Python/C#/VBA scripts against the CSI API: they verify each change, protect unsaved work, and keep CSI instances from leaking.
+
+If its tools are not available, tell the user that this plugin's MCP server is not running. It needs 64-bit Windows and an ETABS or SAP2000 installation. Suggest `/mcp` to check its status. Do not fall back to editing model files directly.
+
+## Workflow
+
+1. **Find the product.** `list_installations` shows installed products and their IDs (for example `etabs-23`). `get_model_version` reads which release saved a model file without opening it.
+2. **Open or create a model.** Use `open_model` with the least access that does the job: `ReadOnly` to inspect, `ReadOnlyWithAnalysis` to run analysis without editing, `ReadWrite` to change it. Use `new_blank_model` or `new_model_from_template` for new models. Never open a model the user has open in their own CSI window. Opening a model saved by an older release upgrades it; that needs the user's explicit confirmation.
+3. **Inspect before changing.** Run `model_info` for units, lock state, analysis status and (ETABS) story names. Use `search_table_names` and `get_table_fields` to find the right database table, then `read_database`.
+4. **Change the model.**
+   - New points, frames and areas: `add_geometry` with a TSV file. Read the `csi://geometry/schema` resource first. It saves the model immediately.
+   - Other data: `read_database` with `mode: ForEditing`, edit the CSV, then `apply_database` with the same directory and table keys. Check `errors`, `warnings` and `unverifiedTableKeys` before treating the change as done. Leave `GUID` empty for new rows.
+   - Use `set_present_units` before exporting if the units matter for precision. Changing units invalidates earlier ForEditing exports.
+   - ETABS stories: `set_story_definitions`, before adding geometry.
+5. **Analyse and design.** `run_analysis` returns case statuses and solver diagnostics; read the diagnostics even when it succeeds. `run_design` runs the configured design procedures. Analysis locks the model; `unlock_model` discards results.
+6. **Read results.** `list_result_selections` gives valid case, combination and group names; then `read_database` with `cases`, `combos` or `groups` (for example the "Joint Reactions" table).
+7. **Close.** `close_model` every session you opened. ReadWrite sessions save on close by default; pass `saveChanges: false` to discard unsaved changes. `list_sessions` shows what is still open.
+
+## Safety
+
+- Work on a copy when the user hasn't said the original may be changed.
+- Report what you changed, with table names and object names, so the user can check it in CSI.
+- If a session's integrity is `Uncertain`, stop and read `csi://knowledge/session-recovery`. Ask the user before choosing to save or discard.
+- Use `request_feature` only after showing the user the exact text and getting their approval.
