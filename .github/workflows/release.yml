@@ -118,7 +118,11 @@ jobs:
           $flags = @('--title', '${{ github.ref_name }}', '--notes', $notes, '--generate-notes', '--verify-tag')
           if ('${{ steps.version.outputs.prerelease }}' -eq 'true') { $flags += '--prerelease' }
           "${{ steps.mcpb.outputs.sha256 }}  $(Split-Path $mcpb -Leaf)" | Set-Content "$mcpb.sha256" -Encoding ascii -NoNewline
-          gh release create '${{ github.ref_name }}' $zip "$zip.sha256" $mcpb "$mcpb.sha256" @flags
+          # A copy under a fixed name, so releases/latest/download/structural-mcp-csi.mcpb always resolves
+          # (the Claude Code plugin installs from that URL).
+          $latest = Join-Path (Split-Path $mcpb) 'structural-mcp-csi.mcpb'
+          Copy-Item $mcpb $latest
+          gh release create '${{ github.ref_name }}' $zip "$zip.sha256" $mcpb "$mcpb.sha256" $latest @flags
           if ($LASTEXITCODE -ne 0) { throw 'gh release create failed.' }
 
   registry:
