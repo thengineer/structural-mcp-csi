@@ -38,6 +38,16 @@ public class TelemetryTests
     }).ToArray();
 
     [Theory]
+    [InlineData("true", "false", false)]   // MCPB host passes its default; the user's opt-out wins
+    [InlineData("true", null, true)]
+    [InlineData("false", "true", false)]   // the client's opt-out still applies
+    [InlineData(null, "false", false)]
+    [InlineData(null, "true", true)]
+    [InlineData("true", "garbage", false)] // unrecognized settings fail closed
+    public void UserLevelOptOutWins(string? process, string? user, bool expected) =>
+        Assert.Equal(expected, new TelemetryOptions(TelemetryOptions.OptOutWins(process, user), "phc_test", null).Enabled);
+
+    [Theory]
     [InlineData(null, "phc_test", null, true)]
     [InlineData("false", "phc_test", null, false)]
     [InlineData("garbage", "phc_test", null, false)]

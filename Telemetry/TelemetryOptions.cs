@@ -40,10 +40,20 @@ internal sealed class TelemetryOptions
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { }
-        return new(Environment.GetEnvironmentVariable("STRUCTURAL_MCP_CSI_TELEMETRY_ENABLED"),
+        string? userSetting = null;
+        try { userSetting = Environment.GetEnvironmentVariable(EnabledVariable, EnvironmentVariableTarget.User); }
+        catch (System.Security.SecurityException) { }
+        return new(OptOutWins(Environment.GetEnvironmentVariable(EnabledVariable), userSetting),
             Environment.GetEnvironmentVariable("STRUCTURAL_MCP_CSI_POSTHOG_KEY") ?? key,
             Environment.GetEnvironmentVariable("STRUCTURAL_MCP_CSI_POSTHOG_HOST") ?? host);
     }
+
+    internal const string EnabledVariable = "STRUCTURAL_MCP_CSI_TELEMETRY_ENABLED";
+
+    // An opt-out in the Windows user environment wins over the value the client passes. Clients such as
+    // MCPB hosts always pass their own setting (default on), which would otherwise hide the user's choice.
+    internal static string? OptOutWins(string? process, string? user) =>
+        !string.IsNullOrWhiteSpace(user) && !(bool.TryParse(user, out bool on) && on) ? user : process;
 
     private static string? ReadString(JsonElement config, string name) =>
         config.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;

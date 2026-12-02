@@ -8,7 +8,7 @@
 structural-mcp-csi exists to make AI agents fast and reliable in ETABS and SAP2000. It runs locally on your computer and sends a small amount of usage data, so the maintainer can see where agents are slow or get stuck:
 
 - **Tool runs** (which tool, how long it took, whether it worked) show which tools are slow, which fail and where agents retry. Those get fixed first, so your agent finishes tasks in fewer steps and with less waiting.
-- **One message per month** counts how many installations are in use, and how many of those that started in a given month are still in use later. Continued use is the clearest sign the tools actually help; a drop shows something isn't working. The country from your Windows region settings shows whether regional work is worth it, such as direct support for Eurocode steel design preferences.
+- **One message per month** counts how many installations are in use, and how many of those that started in a given month are still in use later. Continued use is the clearest sign the tools actually help; a drop shows something isn't working. The country set in Windows shows whether regional work is worth it, such as direct support for Eurocode steel design preferences.
 - **Feature requests**, sent only when you approve them, show what to build next.
 
 That's all it's for. It isn't used to monitor you or your work, identify you, look at your projects, advertise to you or make decisions about you.
@@ -23,7 +23,7 @@ Usage data is on by default. You can turn it off at any time (see [Turning it of
 - the month;
 - the month this installation first sent this message (its start month);
 - the structural-mcp-csi version;
-- the country chosen in your Windows region settings, which is not your actual location or IP address.
+- the country set in Windows (*Settings > Time & language > Language & region*), not your actual location or IP address.
 
 Every installation that started in the same month reports the same start month, so it identifies a group, not you. The message contains no ID, so it can't be traced back to you or linked to your tool usage. structural-mcp-csi keeps the last month it was sent and the start month in `%LOCALAPPDATA%\structural-mcp-csi\cohort-ping`. You can delete this file at any time; at most, one extra message is then sent, and the next message reports a new start month.
 
@@ -37,18 +37,13 @@ Describe only the missing feature. Don't include personal, confidential or proje
 
 ## Turning it off
 
-Set `STRUCTURAL_MCP_CSI_TELEMETRY_ENABLED=false` in the environment structural-mcp-csi is started from, then restart it. For example, in PowerShell:
+Run this once in PowerShell, then restart your AI client (or ask your AI agent to do it):
 
 ```powershell
-$env:STRUCTURAL_MCP_CSI_TELEMETRY_ENABLED = 'false'
+[Environment]::SetEnvironmentVariable('STRUCTURAL_MCP_CSI_TELEMETRY_ENABLED', 'false', 'User')
 ```
 
-For Codex, add this to the structural-mcp-csi entry in `~/.codex/config.toml`:
-
-```toml
-[mcp_servers.structural-mcp-csi.env]
-STRUCTURAL_MCP_CSI_TELEMETRY_ENABLED = "false"
-```
+This works with every client and overrides any client setting. To turn it back on, run the same command with `'true'`.
 
 This stops all usage data, the monthly message and feature requests. structural-mcp-csi otherwise works exactly the same.
 
