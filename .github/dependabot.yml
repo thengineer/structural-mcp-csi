@@ -8,3 +8,7 @@ updates:
     directory: /
     schedule:
       interval: monthly
+    ignore:
+      # CsvHelper 34 is a rewrite with a new API and new defaults; porting is backlog item CSI-012.
+      - dependency-name: CsvHelper
+        update-types: ['version-update:semver-major']

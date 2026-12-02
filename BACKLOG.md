@@ -36,14 +36,6 @@ So `add_geometry` fails on SAP2000 27 with "Add point 1 failed (CSI return code 
 
 **Acceptance check.** Either a SAP2000 27 update fixes it, or `add_geometry` identifies each created object by comparing name lists before and after the call, verifies its coordinates or connectivity, and applies the requested name with `ChangeName`. Then the integration test's geometry-tables scenario passes on SAP2000 27.
 
-### CSI-009 · Verify imports that add new table rows
-
-`apply_database` reports a table as unverified, and marks the session uncertain, whenever an edit adds a row. New rows have an empty `GUID` because CSI assigns one on import. The read-back check matches rows by `GUID`, so the new row never matches, even though the import succeeded. Found on ETABS 23.3.2 by adding a load pattern: CSI's import log reads "3 of 3 records successfully read". Agents routinely add rows (load patterns, combinations, materials), so this affects normal use.
-
-Fixed: rows with an empty `GUID` or `UniqueName` now match unclaimed read-back rows on their remaining fields, with unit tests. SAP2000 27 passes the table-edit scenario.
-
-**Acceptance check.** The integration test's table-edit scenario passes on ETABS.
-
 ### CSI-010 · Suppress the dialog shown by ETABS template creation
 
 On 2026-12-01, during an integration test run on ETABS 23.3.2, `new_model_from_template` showed a dialog. The call waited until the user clicked through it by hand, and later calls in the run then failed: a start failure (-1), an open failure (1), and an ETABS process left running. An agent's call would hang the same way. The dialog's title, text and frequency were not recorded.
@@ -56,12 +48,6 @@ On the first ETABS 23 launch of an integration test run, `new_blank_model` faile
 
 **Acceptance check.** After CSI-010 is fixed, run the full ETABS integration suite three times in a row. Either the failure no longer occurs, or it is reproduced and handled with a retry or a clear error.
 
-### CSI-012 · Merge the CsvHelper 34 update after a live test
-
-Dependabot proposes updating CsvHelper from 33.1.0 to 34.1.0, a major version. CsvHelper reads and writes every table export and import, which the unit tests cover only with fixed files.
-
-**Acceptance check.** On the Dependabot branch, the unit tests pass and the integration test's table-edit and geometry-tables scenarios pass on ETABS and SAP2000. Then merge the PR.
-
 ## Next
 
 ### CSI-007 · Enhanced telemetry
@@ -69,6 +55,14 @@ Dependabot proposes updating CsvHelper from 33.1.0 to 34.1.0, a major version. C
 **Scope to define.** Identify the questions current telemetry should help answer, then specify the events, fields, and acceptance checks.
 
 ## Later
+
+### CSI-012 · Port to CsvHelper 34
+
+CsvHelper 34 is a rewrite. `CsvConfiguration`, `BadDataFound` and `Parser.Record` are gone, and the reader and writer take new `CsvReaderOptions` and `CsvWriterOptions` with different defaults. The writer's `Injection` option in particular may change cell values that look like formulas. The project stays on 33.1.0 for now, and Dependabot ignores CsvHelper major versions. On 2026-12-01 the Dependabot PR for 34.1.0 failed to build (`CsvHelper.Configuration` not found).
+
+Only `Tables/TableFileCodec.cs` uses CsvHelper. An alternative to porting is a small RFC 4180 reader and writer of our own, which would remove the dependency.
+
+**Acceptance check.** Table exports are byte-identical to 33.1.0 for the same tables, including values that start with `=`, `+`, `-` or `@`. Blank lines, malformed quoting and wrong column counts are still rejected with the same errors. Unit tests pass, and the integration test's table-edit scenario passes on ETABS and SAP2000. Then remove the Dependabot ignore entry.
 
 ### CSI-014 · Install from the VS Code MCP gallery
 
