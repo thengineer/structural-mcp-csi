@@ -1,4 +1,4 @@
-"""Refresh the running Codex daemon and verify the csi-mcp catalog it serves."""
+"""Refresh the running Codex daemon and verify the structural-mcp-csi catalog it serves."""
 
 import argparse
 from contextlib import contextmanager
@@ -56,15 +56,15 @@ def refresh(process, thread_id=None):
     # Reload the existing daemon. Starting an independent stdio app server here
     # would only refresh that new process and leave desktop threads untouched.
     request(process, 2, "config/mcpServer/reload")
-    params = {"serverName": "csi-mcp", "detail": "full"}
+    params = {"serverName": "structural-mcp-csi", "detail": "full"}
     if thread_id:
         params["threadId"] = thread_id
     inventory = request(process, 3, "mcpServerStatus/list", params)
-    server = next((s for s in inventory["data"] if s["name"] == "csi-mcp"), None)
+    server = next((s for s in inventory["data"] if s["name"] == "structural-mcp-csi"), None)
     if server is None:
-        raise RuntimeError("Codex did not return a csi-mcp registration.")
+        raise RuntimeError("Codex did not return a structural-mcp-csi registration.")
     names = sorted(tool["name"] for tool in server["tools"].values())
-    print(f"Codex reports {len(names)} csi-mcp tools: {', '.join(names)}")
+    print(f"Codex reports {len(names)} structural-mcp-csi tools: {', '.join(names)}")
     expected = {"open_model", "close_model", "search_table_names", "get_table_fields",
                 "read_database", "apply_database", "run_analysis", "take_screenshot",
                 "list_installations", "list_sessions", "model_info", "unlock_model",

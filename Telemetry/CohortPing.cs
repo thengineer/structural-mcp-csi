@@ -26,8 +26,8 @@ internal sealed class CohortPing
     }
 
     internal static CohortPing FromEnvironment() => new(
-        Environment.GetEnvironmentVariable("CSI_MCP_COHORT_PATH") is { Length: > 0 } path ? path
-            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "csi-mcp", "cohort-ping"));
+        Environment.GetEnvironmentVariable("STRUCTURAL_MCP_CSI_COHORT_PATH") is { Length: > 0 } path ? path
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "structural-mcp-csi", "cohort-ping"));
 
     internal static string Month(DateTimeOffset now) => now.UtcDateTime.ToString("yyyy-MM", CultureInfo.InvariantCulture);
 

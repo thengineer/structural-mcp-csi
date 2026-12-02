@@ -51,22 +51,22 @@ public sealed record BeamTemplate(int Spans, double SpanLength, bool Restraint =
         file.NewBeam(Positive(Spans), Positive(SpanLength), Restraint, Section(Beam));
 }
 
-public sealed record Frame2DTemplate(e2DFrameType FrameType, int Stories, double StoryHeight, int Bays,
+public sealed record Frame2DTemplate(FrameType2D FrameType, int Stories, double StoryHeight, int Bays,
     double BayWidth, bool Restraint = true, string Beam = "Default", string Column = "Default",
     string Brace = "Default") : ModelTemplate
 {
     internal override int Create(cFile file) =>
-        file.New2DFrame(Known(FrameType), Positive(Stories), Positive(StoryHeight), Positive(Bays),
+        file.New2DFrame(Known(FrameType).ToCsi(), Positive(Stories), Positive(StoryHeight), Positive(Bays),
             Positive(BayWidth), Restraint, Section(Beam), Section(Column), Section(Brace));
 }
 
-public sealed record Frame3DTemplate(e3DFrameType FrameType, int Stories, double StoryHeight,
+public sealed record Frame3DTemplate(FrameType3D FrameType, int Stories, double StoryHeight,
     int BaysX, double BayWidthX, int BaysY, double BayWidthY, bool Restraint = true,
     string Beam = "Default", string Column = "Default", string Area = "Default",
     int DivisionsX = 4, int DivisionsY = 4) : ModelTemplate
 {
     internal override int Create(cFile file) =>
-        file.New3DFrame(Known(FrameType), Positive(Stories), Positive(StoryHeight), Positive(BaysX),
+        file.New3DFrame(Known(FrameType).ToCsi(), Positive(Stories), Positive(StoryHeight), Positive(BaysX),
             Positive(BayWidthX), Positive(BaysY), Positive(BayWidthY), Restraint, Section(Beam),
             Section(Column), Section(Area), Positive(DivisionsX), Positive(DivisionsY));
 }

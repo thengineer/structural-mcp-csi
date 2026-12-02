@@ -16,11 +16,11 @@ def main():
     parser.add_argument("executable", type=pathlib.Path)
     parser.add_argument("--live", action="store_true")
     args = parser.parse_args()
-    env = dict(os.environ, CSI_MCP_TELEMETRY_ENABLED=str(args.live).lower())
+    env = dict(os.environ, STRUCTURAL_MCP_CSI_TELEMETRY_ENABLED=str(args.live).lower())
     with tempfile.TemporaryDirectory() as folder:
-        env["CSI_MCP_FEEDBACK_PATH"] = str(pathlib.Path(folder) / "feedback.jsonl")
+        env["STRUCTURAL_MCP_CSI_FEEDBACK_PATH"] = str(pathlib.Path(folder) / "feedback.jsonl")
         # Keep the real monthly marker untouched; a --live run sends one synthetic cohort ping.
-        env["CSI_MCP_COHORT_PATH"] = str(pathlib.Path(folder) / "cohort-ping")
+        env["STRUCTURAL_MCP_CSI_COHORT_PATH"] = str(pathlib.Path(folder) / "cohort-ping")
         with tempfile.TemporaryFile(mode="w+b") as stderr:
             process = subprocess.Popen([str(args.executable.resolve())], stdin=subprocess.PIPE,
                                        stdout=subprocess.PIPE, stderr=stderr, text=True, env=env)

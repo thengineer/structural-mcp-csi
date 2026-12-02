@@ -11,15 +11,15 @@ public sealed class NewModelTools(CsiSessions sessions)
 {
     [McpServerTool(Name = "new_blank_model", ReadOnly = false, Destructive = false),
      Description("Create a blank native model in a new ReadWrite session. Supply an absolute unused modelPath in an existing directory. Saves immediately and returns the session ID.")]
-    public Task<Guid> NewBlankModelAsync(string installationId, string modelPath, eUnits units = eUnits.kip_in_F,
-        bool visible = false, CancellationToken cancellationToken = default) => sessions.CreateAsync(installationId, modelPath, new BlankTemplate(), units, visible, cancellationToken);
+    public Task<Guid> NewBlankModelAsync(string installationId, string modelPath, Units units = Units.kip_in_F,
+        bool visible = false, CancellationToken cancellationToken = default) => sessions.CreateAsync(installationId, modelPath, new BlankTemplate(), units.ToCsi(), visible, cancellationToken);
 
     [McpServerTool(Name = "new_model_from_template", ReadOnly = false, Destructive = false),
      Description("Create and save a native model at a new absolute modelPath in an existing directory. Returns a ReadWrite session ID. SAP2000 supports beam, frame2D, frame3D, wall and solidBlock. ETABS supports gridOnly and steelDeck. Both support blank. Use the selected unit system for lengths.")]
     public Task<Guid> NewModelFromTemplateAsync(string installationId, string modelPath,
         [Description("Set type and the inputs for that template. SAP2000 section names default to Default and restraint defaults to true. Frame3D floor divisions apply to BeamSlab and FlatPlate. Wall widths are per division. ETABS grid counts include both end lines.")]
-        ModelTemplate template, eUnits units = eUnits.kip_in_F, bool visible = false, CancellationToken cancellationToken = default) =>
-        sessions.CreateAsync(installationId, modelPath, template, units, visible, cancellationToken);
+        ModelTemplate template, Units units = Units.kip_in_F, bool visible = false, CancellationToken cancellationToken = default) =>
+        sessions.CreateAsync(installationId, modelPath, template, units.ToCsi(), visible, cancellationToken);
 }
 
 [McpServerToolType]
@@ -58,8 +58,8 @@ public sealed class ModelTools(CsiSessions sessions)
         sessions.SwitchAsync(sessionId, modelPath, mode, saveChanges, cancellationToken);
 
     [McpServerTool(Name = "set_present_units", ReadOnly = false, Destructive = false), Description("Set CSI API present units (not the GUI unit display). Choose suitable units for precision before exporting/editing tables. Invalidates existing ForEditing exports; re-export them before applying edits.")]
-    public Task<ModelUnits> SetPresentUnitsAsync(Guid sessionId, eUnits units, CancellationToken cancellationToken = default) =>
-        sessions.InvokeAsync(sessionId, session => session.SetPresentUnits(units), cancellationToken);
+    public Task<ModelUnits> SetPresentUnitsAsync(Guid sessionId, Units units, CancellationToken cancellationToken = default) =>
+        sessions.InvokeAsync(sessionId, session => session.SetPresentUnits(units.ToCsi()), cancellationToken);
 
     [McpServerTool(Name = "set_story_definitions", ReadOnly = false, Destructive = true), Description("ETABS only: replace story layout before adding geometry, with a base elevation and distinct named stories ordered bottom to top, each with a positive height in present units. Stories are master stories with no splices. ReadWrite, unlocked model required. Returns verified elevations and heights.")]
     public Task<StoryLayout> SetStoryDefinitionsAsync(Guid sessionId, double baseElevation, StoryDefinition[] stories, CancellationToken cancellationToken = default) =>
@@ -86,7 +86,7 @@ public sealed class ModelTools(CsiSessions sessions)
         return sessions.InvokeAsync(sessionId, session => DesignRunner.Run(session, requested, stories, cancellationToken), cancellationToken);
     }
 
-    [McpServerTool(Name = "add_geometry", ReadOnly = false, Destructive = true), Description("Primary route for creating shared points, frames and areas; prefer this over editing connectivity tables. Add from a TSV to an unlocked ReadWrite model, verify, save the native model immediately, and return the resolved TSV path. Read resource server csi-mcp, URI csi://geometry/schema. Minimal example (literal tabs/newlines): [units]\\nft\\n[nodes]\\n0\\t0\\t0\\t_\\t_\\n10\\t0\\t0\\t_\\t_\\n[frames]\\n1\\t2\\t_\\tDefault (section must exist).")]
+    [McpServerTool(Name = "add_geometry", ReadOnly = false, Destructive = true), Description("Primary route for creating shared points, frames and areas; prefer this over editing connectivity tables. Add from a TSV to an unlocked ReadWrite model, verify, save the native model immediately, and return the resolved TSV path. Read resource server structural-mcp-csi, URI csi://geometry/schema. Minimal example (literal tabs/newlines): [units]\\nft\\n[nodes]\\n0\\t0\\t0\\t_\\t_\\n10\\t0\\t0\\t_\\t_\\n[frames]\\n1\\t2\\t_\\tDefault (section must exist).")]
     public Task<string> AddGeometryAsync(Guid sessionId, string path, CancellationToken cancellationToken = default) =>
         sessions.InvokeAsync(sessionId, session => GeometryImport.Add(session, path, cancellationToken), cancellationToken);
 

@@ -20,8 +20,8 @@ public class ModelCreationTests
 
         ModelTemplate[] templates = [
             new BlankTemplate(), new BeamTemplate(2, 8, false, "B"),
-            new Frame2DTemplate(e2DFrameType.EccentricBraced, 2, 3, 4, 5, false, "B", "C", "Br"),
-            new Frame3DTemplate(e3DFrameType.BeamSlab, 2, 3, 4, 5, 6, 7, false, "B", "C", "A", 8, 9),
+            new Frame2DTemplate(FrameType2D.EccentricBraced, 2, 3, 4, 5, false, "B", "C", "Br"),
+            new Frame3DTemplate(FrameType3D.BeamSlab, 2, 3, 4, 5, 6, 7, false, "B", "C", "A", 8, 9),
             new WallTemplate(2, 3, 4, 5, false, "A"), new SolidBlockTemplate(2, 3, 4, false, "S", 5, 6, 7)
         ];
         foreach (var template in templates)
@@ -64,7 +64,7 @@ public class ModelCreationTests
         file.Setup(f => f.New3DFrame(e3DFrameType.BeamSlab, 2, 3, 4, 5, 6, 7, true, "Default", "Default",
             "Default", 4, 4)).Returns(0);
         file.Setup(f => f.NewSolidBlock(2, 3, 4, true, "Default", 5, 8, 10)).Returns(0);
-        new Frame3DTemplate(e3DFrameType.BeamSlab, 2, 3, 4, 5, 6, 7).Create(file.Object);
+        new Frame3DTemplate(FrameType3D.BeamSlab, 2, 3, 4, 5, 6, 7).Create(file.Object);
         new SolidBlockTemplate(2, 3, 4).Create(file.Object);
         file.VerifyAll();
     }

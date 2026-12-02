@@ -1,4 +1,4 @@
-# CSI-MCP product backlog
+# structural-mcp-csi product backlog
 
 Keep each item's ID when its priority changes. Feedback numbers refer to the original triage list. The UUIDs below identify the corresponding records in the local feedback log.
 
@@ -25,6 +25,12 @@ Engineers need to know which product builds have exercised model switching, stor
 | #11 · Frame design procedure | `c7712934-e478-4729-bdc3-5f0aeddb742e` |
 | #12 · Model switching | `abf78ac4-08ed-4adf-8d42-eddeba076ce1` |
 | #14 · Analysis diagnostics | `7c615e8e-44e3-4ad7-b397-493f6e03d7aa` |
+
+### CSI-008 · Fix model_info on new SAP2000 27 models
+
+On 2026-12-01, `new_blank_model` on SAP2000 27.1.0 created and saved the model, but `model_info` then failed with "Read present units failed (CSI return code -100)". The failure occurs with SAP2000's own API 2.15 and with ETABS 23's API 2.16. It also occurs in the published 0.2.0-dev.6 build, so it predates loading the API from the installation. ETABS 23.3.2 passes the same sequence.
+
+**Acceptance check.** On SAP2000 27, run `new_blank_model`, `model_info` and `close_model` in sequence; `model_info` returns the present units. Repeat with SAP2000 22 to establish whether older releases are affected.
 
 ## Next
 

@@ -155,7 +155,7 @@ public class TelemetryTests
         await telemetry.StopAsync(default);
     }
 
-    private static string TempMarker() => Path.Combine(Path.GetTempPath(), "csi-mcp-tests", Guid.NewGuid().ToString("N"), "cohort-ping");
+    private static string TempMarker() => Path.Combine(Path.GetTempPath(), "structural-mcp-csi-tests", Guid.NewGuid().ToString("N"), "cohort-ping");
 
     [Fact]
     public async Task CohortPingIsSentOncePerMonthWithoutAnyIdentifier()

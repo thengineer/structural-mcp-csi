@@ -10,10 +10,17 @@
     <Version>0.2.0-dev.5</Version>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <RootNamespace>CsiMcp</RootNamespace>
+    <Product>structural-mcp-csi</Product>
+    <Description>Unofficial MCP server for CSI ETABS and SAP2000. Not affiliated with Computers and Structures, Inc.</Description>
+    <Authors>thengineer</Authors>
+    <Copyright>Copyright (c) 2026 thengineer</Copyright>
+    <PackageLicenseExpression>GPL-3.0-only</PackageLicenseExpression>
+    <RepositoryUrl>https://github.com/thengineer/structural-mcp-csi</RepositoryUrl>
     <CsiApiPath Condition="'$(CsiApiPath)' == ''">$(ProgramW6432)\Computers and Structures\SAP2000 27\CSiAPIv1.dll</CsiApiPath>
   </PropertyGroup>
   <ItemGroup>
     <None Update="PRIVACY.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Update="LICENSE" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Update="telemetry.local.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Condition="Exists('telemetry.local.json')" />
     <FrameworkReference Include="Microsoft.WindowsDesktop.App.WPF" />
     <EmbeddedResource Include="docs/GEOMETRY.md" LogicalName="CsiMcp.GeometrySchema" />
@@ -21,7 +28,8 @@
     <EmbeddedResource Include="docs/SESSION-RECOVERY.md" LogicalName="CsiMcp.SessionRecovery" />
     <Compile Remove="tests/**/*.cs" />
     <InternalsVisibleTo Include="CsiMcp.Tests" />
-    <Reference Include="CSiAPIv1" HintPath="$(CsiApiPath)" Private="true" />
+    <!-- Compile-time only: CSI's assembly is loaded from the user's installation at runtime (Csi/CsiApi.cs). -->
+    <Reference Include="CSiAPIv1" HintPath="$(CsiApiPath)" Private="false" />
     <PackageReference Include="ModelContextProtocol" Version="1.4.0" />
     <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.7" />
     <PackageReference Include="CsvHelper" Version="33.1.0" />

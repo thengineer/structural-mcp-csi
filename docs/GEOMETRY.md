@@ -1,6 +1,6 @@
 # CSI geometry file format
 
-Call `add_geometry(sessionId, path)` in an unlocked `ReadWrite` session. This is the primary route for creating shared nodes, frames and areas. After verified insertion the native model is saved immediately, then the tool returns the path to a separate resolved file beside the input. Closing with discard cannot undo that save. If saving fails, the resolved file remains available for recovery. The specification is available on server `csi-mcp` at `csi://geometry/schema`.
+Call `add_geometry(sessionId, path)` in an unlocked `ReadWrite` session. This is the primary route for creating shared nodes, frames and areas. After verified insertion the native model is saved immediately, then the tool returns the path to a separate resolved file beside the input. Closing with discard cannot undo that save. If saving fails, the resolved file remains available for recovery. The specification is available on server `structural-mcp-csi` at `csi://geometry/schema`.
 
 Use UTF-8 and literal tabs between fields. Section markers occupy their own lines. Write data rows without column headers. Blank lines are allowed. Include `[units]` once and include only the geometry sections you need. The braces below mark optional inputs in this reference.
 

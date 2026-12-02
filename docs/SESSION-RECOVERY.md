@@ -51,8 +51,8 @@ Explicitly specify `saveChanges` for the current model and the new open mode.
 Old editing exports and analysis diagnostics are invalidated. Upgrades still
 require the existing `open_model` confirmation workflow.
 
-Set `CSI_MCP_MAX_INSTANCES` to a positive integer (default `3`) to limit the
-number of CSI application processes across products. CSI-MCP serializes launches
+Set `STRUCTURAL_MCP_CSI_MAX_INSTANCES` to a positive integer (default `3`) to limit the
+number of CSI application processes across products. structural-mcp-csi serializes launches
 across servers in the Windows logon session and refuses additional launches when
 the cap is reached. Manually launched or orphaned CSI processes also count while
 running; exited processes do not consume a slot. The server never kills an

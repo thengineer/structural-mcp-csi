@@ -23,7 +23,7 @@ public sealed class TelemetryService : IHostedService, IDisposable
     private Task? _worker;
     private int _disposed;
     private static readonly Action<ILogger, Exception?> Notice = LoggerMessage.Define(LogLevel.Information, new EventId(1, "TelemetryEnabled"),
-        "CSI-MCP product telemetry is enabled. See PRIVACY.md; set CSI_MCP_TELEMETRY_ENABLED=false to opt out.");
+        "structural-mcp-csi product telemetry is enabled. See PRIVACY.md; set STRUCTURAL_MCP_CSI_TELEMETRY_ENABLED=false to opt out.");
     private static readonly Action<ILogger, string, Exception?> SendFailed = LoggerMessage.Define<string>(LogLevel.Warning, new EventId(2, "TelemetrySendFailed"),
         "Product telemetry batch could not be delivered ({Reason}); CSI operations are unaffected.");
 

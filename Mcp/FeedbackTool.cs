@@ -24,12 +24,12 @@ public sealed class FeedbackTool
     {
         var requestId = Guid.NewGuid();
         await telemetry.SubmitFeedbackAsync(requestId, goal, gap, neededOutcome, example, shareWithMaintainers, cancellationToken);
-        string? path = Environment.GetEnvironmentVariable("CSI_MCP_FEEDBACK_PATH");
+        string? path = Environment.GetEnvironmentVariable("STRUCTURAL_MCP_CSI_FEEDBACK_PATH");
         if (string.IsNullOrWhiteSpace(path))
         {
             string root = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             if (root.Length == 0) return new(requestId, true, "Local receipt could not be saved: no local app data directory.");
-            path = Path.Combine(root, "csi-mcp", "feedback.jsonl");
+            path = Path.Combine(root, "structural-mcp-csi", "feedback.jsonl");
         }
         try
         {

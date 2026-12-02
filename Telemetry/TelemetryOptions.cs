@@ -34,15 +34,15 @@ internal sealed class TelemetryOptions
                 using var doc = JsonDocument.Parse(File.ReadAllText(path));
                 if (doc.RootElement.ValueKind == JsonValueKind.Object)
                 {
-                    key = ReadString(doc.RootElement, "CSI_MCP_POSTHOG_KEY");
-                    host = ReadString(doc.RootElement, "CSI_MCP_POSTHOG_HOST");
+                    key = ReadString(doc.RootElement, "STRUCTURAL_MCP_CSI_POSTHOG_KEY");
+                    host = ReadString(doc.RootElement, "STRUCTURAL_MCP_CSI_POSTHOG_HOST");
                 }
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { }
-        return new(Environment.GetEnvironmentVariable("CSI_MCP_TELEMETRY_ENABLED"),
-            Environment.GetEnvironmentVariable("CSI_MCP_POSTHOG_KEY") ?? key,
-            Environment.GetEnvironmentVariable("CSI_MCP_POSTHOG_HOST") ?? host);
+        return new(Environment.GetEnvironmentVariable("STRUCTURAL_MCP_CSI_TELEMETRY_ENABLED"),
+            Environment.GetEnvironmentVariable("STRUCTURAL_MCP_CSI_POSTHOG_KEY") ?? key,
+            Environment.GetEnvironmentVariable("STRUCTURAL_MCP_CSI_POSTHOG_HOST") ?? host);
     }
 
     private static string? ReadString(JsonElement config, string name) =>

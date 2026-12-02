@@ -8,7 +8,7 @@
     <CsiApiPath Condition="'$(CsiApiPath)' == ''">$(ProgramW6432)\Computers and Structures\SAP2000 27\CSiAPIv1.dll</CsiApiPath>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../csi-mcp.csproj" />
+    <ProjectReference Include="../structural-mcp-csi.csproj" />
     <Reference Include="CSiAPIv1" HintPath="$(CsiApiPath)" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.12.0" />
     <PackageReference Include="xunit" Version="2.9.2" />

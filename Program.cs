@@ -7,6 +7,9 @@ using System.Net.Http;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
+// CSI's API assembly is not shipped; load it from the user's installation before any tool type is reflected.
+CsiApi.Register();
+
 var builder = Host.CreateApplicationBuilder(args);
 // stdout belongs to the MCP transport, including during startup and shutdown.
 builder.Logging.ClearProviders();
@@ -24,8 +27,8 @@ builder.Services.AddSingleton(sp => new TelemetryService(sp.GetRequiredService<T
 builder.Services.AddHostedService(sp => sp.GetRequiredService<TelemetryService>());
 builder.Services.AddMcpServer(options =>
 {
-    options.ServerInfo = new() { Name = "csi-mcp", Version = ServerVersion.Current };
-    options.ServerInstructions = "Product telemetry is enabled by default when configured. Only tool names, timing, outcomes, version and temporary session ID are sent, plus one anonymous monthly ping with the Windows region setting; no model data. See PRIVACY.md. Set CSI_MCP_TELEMETRY_ENABLED=false to opt out. Obtain explicit user approval before sharing feature-request text.";
+    options.ServerInfo = new() { Name = "structural-mcp-csi", Version = ServerVersion.Current };
+    options.ServerInstructions = "Product telemetry is enabled by default when configured. Only tool names, timing, outcomes, version and temporary session ID are sent, plus one anonymous monthly ping with the Windows region setting; no model data. See PRIVACY.md. Set STRUCTURAL_MCP_CSI_TELEMETRY_ENABLED=false to opt out. Obtain explicit user approval before sharing feature-request text.";
 })
     .WithStdioServerTransport()
     .WithRequestFilters(filters => filters.AddCallToolFilter(ToolCallFilter.Wrap))
@@ -43,4 +46,10 @@ builder.Services.AddMcpServer(options =>
     .WithTools<FeedbackTool>()
     .WithResources<CatalogEndpoints>();
 
-await builder.Build().RunAsync();
+var app = builder.Build();
+var startupLog = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("Startup");
+if (CsiApi.Path is { } csiApi)
+    startupLog.LogInformation("Using CSI API {Version} from {Path}.", CsiApi.FileVersion(csiApi), csiApi);
+else
+    startupLog.LogWarning("No CSI installation with {Assembly}.dll was found. Model tools are unavailable; set {Variable} to its full path.", CsiApi.AssemblyName, CsiApi.PathVariable);
+await app.RunAsync();

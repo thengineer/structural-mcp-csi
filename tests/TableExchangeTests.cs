@@ -13,7 +13,7 @@ public class TableExchangeTests : IDisposable
     private delegate int Export(string key, string group, ref int version, string path, string separator);
     private delegate int Stage(string key, ref int version, ref string[] fields, int rows, ref string[] cells);
 
-    private readonly DirectoryInfo _folder = Directory.CreateTempSubdirectory("csi-mcp-tests-");
+    private readonly DirectoryInfo _folder = Directory.CreateTempSubdirectory("structural-mcp-csi-tests-");
     private readonly Dictionary<string, string> _live = new() { ["First"] = "A,1", ["Second"] = "B" };
     private readonly Dictionary<string, string> _staged = [];
     private readonly Mock<cSapModel> _model = new();
