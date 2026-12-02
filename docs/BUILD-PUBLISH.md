@@ -101,6 +101,12 @@ python tests/integration/live_test.py bin/Release/net8.0-windows/structural-mcp-
 
 They drive the real server over MCP and build disposable models from scratch in a temporary folder. By default they run on the newest ETABS and SAP2000; `--only`, `--scenario` and `--skip` narrow the run. If anything fails, the models, the server log and `report.json` are kept for inspection.
 
-The tag sets the version and overrides `<Version>` in the project file. The workflow builds a self-contained win-x64 package, checks that it contains no `CSiAPIv1.dll`, runs the smoke test, and attaches the zip, its `.sha256` file and a build provenance attestation to a new GitHub release.
+The tag sets the version and overrides `<Version>` in the project file. The workflow builds a self-contained win-x64 package, checks that it contains no `CSiAPIv1.dll`, and runs the smoke test. It then attaches these to a new GitHub release, with a build provenance attestation:
+- the zip and its `.sha256` file
+- an MCPB bundle (`.mcpb`, for one-click install in Claude Desktop) and its `.sha256` file
+
+The bundle's manifest is `packaging/mcpb/manifest.json`. `scripts/ci/New-McpbBundle.ps1` fills in the version and the tool list the server reports; CI builds the bundle on every push to check the manifest.
+
+For stable versions (no `-` suffix), a second job publishes `packaging/server.json` to the [official MCP Registry](https://registry.modelcontextprotocol.io) as `io.github.thengineer/structural-mcp-csi`, pointing at the release's `.mcpb`. It signs in with the workflow's GitHub OIDC token, so it needs no secret. GitHub's MCP registry and other directories pick up servers from there.
 
 CI has no CSI installation. It compiles against API 2.12 from the third-party NuGet package `CSIAPIv1-All`, pinned by SHA-256 in `scripts/ci/Get-CsiApiReference.ps1`. That DLL is never shipped.

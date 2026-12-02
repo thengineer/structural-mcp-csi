@@ -1,0 +1,46 @@
+{
+  "manifest_version": "0.3",
+  "name": "structural-mcp-csi",
+  "display_name": "Structural MCP for CSI ETABS & SAP2000",
+  "version": "0.0.0",
+  "description": "Unofficial MCP server for CSI ETABS and SAP2000. Not affiliated with Computers and Structures, Inc.",
+  "long_description": "Lets your AI assistant work with structural models in your own licensed ETABS or SAP2000, through CSI's official API on your computer: create, open and inspect models, add geometry, read and edit database tables, set stories and design settings, run analysis and design, and read results.\n\nRequires 64-bit Windows and a licensed ETABS or SAP2000 installation. Models stay on your computer. Anonymous usage data (tool names, timings, outcomes, version) can be turned off in the settings.\n\nIndependent project: not affiliated with, endorsed by or supported by Computers and Structures, Inc. ETABS, SAP2000 and CSI are trademarks of their respective owners.",
+  "author": {
+    "name": "thengineer",
+    "url": "https://github.com/thengineer"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/thengineer/structural-mcp-csi.git"
+  },
+  "homepage": "https://github.com/thengineer/structural-mcp-csi",
+  "documentation": "https://github.com/thengineer/structural-mcp-csi#readme",
+  "support": "https://github.com/thengineer/structural-mcp-csi/issues",
+  "server": {
+    "type": "binary",
+    "entry_point": "server/structural-mcp-csi.exe",
+    "mcp_config": {
+      "command": "${__dirname}/server/structural-mcp-csi.exe",
+      "args": [],
+      "env": {
+        "STRUCTURAL_MCP_CSI_TELEMETRY_ENABLED": "${user_config.usage_data}"
+      }
+    }
+  },
+  "tools": [],
+  "tools_generated": false,
+  "keywords": ["etabs", "sap2000", "csi", "structural engineering", "structural analysis", "building design", "finite element"],
+  "license": "GPL-3.0-only",
+  "privacy_policies": ["https://github.com/thengineer/structural-mcp-csi/blob/main/PRIVACY.md"],
+  "compatibility": {
+    "platforms": ["win32"]
+  },
+  "user_config": {
+    "usage_data": {
+      "type": "boolean",
+      "title": "Send anonymous usage data",
+      "description": "Tool names, timings, outcomes and version, never model data. See the privacy policy.",
+      "default": true
+    }
+  }
+}

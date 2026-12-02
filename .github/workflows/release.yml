@@ -1,7 +1,9 @@
 name: Release
 
-# Push a tag such as v0.3.0 (or v0.3.0-beta.1 for a prerelease) to publish a GitHub release.
+# Push a tag such as v0.3.0 (or v0.3.0-beta.1 for a prerelease) to publish a GitHub release,
+# normally through scripts/release.ps1, which runs the live CSI integration tests first.
 # The tag is the version: it overrides <Version> in the project file.
+# Stable releases are also published to the official MCP Registry.
 on:
   push:
     tags: ['v*']
@@ -16,6 +18,10 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     environment: release
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+      mcpb-sha256: ${{ steps.mcpb.outputs.sha256 }}
     defaults:
       run:
         shell: pwsh
@@ -82,19 +88,28 @@ jobs:
           "$hash  $name" | Set-Content "$zip.sha256" -Encoding ascii -NoNewline
           "zip=$zip" >> $env:GITHUB_OUTPUT
 
+      - name: Build MCPB bundle
+        id: mcpb
+        run: >
+          ./scripts/ci/New-McpbBundle.ps1 -App "$env:RUNNER_TEMP/app" -Version '${{ steps.version.outputs.version }}'
+          -Output "$env:RUNNER_TEMP/structural-mcp-csi-${{ steps.version.outputs.version }}.mcpb"
+
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: ${{ steps.package.outputs.zip }}
+          subject-path: |
+            ${{ steps.package.outputs.zip }}
+            ${{ steps.mcpb.outputs.path }}
 
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $zip = '${{ steps.package.outputs.zip }}'
+          $mcpb = '${{ steps.mcpb.outputs.path }}'
           $notes = @"
           Unofficial MCP server for CSI ETABS and SAP2000. Not affiliated with Computers and Structures, Inc.
 
-          **Install:** unzip anywhere and register ``structural-mcp-csi.exe`` with your MCP client. Requires 64-bit Windows and a licensed ETABS or SAP2000 installation; .NET is included.
+          **Install:** in Claude Desktop, open the ``.mcpb`` file for a one-click install. For other MCP clients, unzip the ``.zip`` anywhere and register ``structural-mcp-csi.exe``. Requires 64-bit Windows and a licensed ETABS or SAP2000 installation; .NET is included.
 
           **Verify:** compare the SHA-256 with the ``.sha256`` file, or run ``gh attestation verify <zip> --repo ${{ github.repository }}``. The executable is not code-signed, so Windows SmartScreen may warn when it is downloaded with a browser.
 
@@ -102,5 +117,58 @@ jobs:
           "@
           $flags = @('--title', '${{ github.ref_name }}', '--notes', $notes, '--generate-notes', '--verify-tag')
           if ('${{ steps.version.outputs.prerelease }}' -eq 'true') { $flags += '--prerelease' }
-          gh release create '${{ github.ref_name }}' $zip "$zip.sha256" @flags
+          "${{ steps.mcpb.outputs.sha256 }}  $(Split-Path $mcpb -Leaf)" | Set-Content "$mcpb.sha256" -Encoding ascii -NoNewline
+          gh release create '${{ github.ref_name }}' $zip "$zip.sha256" $mcpb "$mcpb.sha256" @flags
           if ($LASTEXITCODE -ne 0) { throw 'gh release create failed.' }
+
+  registry:
+    # The official MCP Registry lists stable releases only. It verifies the namespace
+    # (io.github.thengineer/...) through this workflow's GitHub OIDC token; no secret needed.
+    needs: release
+    if: needs.release.outputs.prerelease == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      MCP_PUBLISHER_VERSION: v1.8.21
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Download and verify mcp-publisher
+        run: |
+          set -euo pipefail
+          archive="mcp-publisher_linux_amd64.tar.gz"
+          base_url="https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}"
+          curl --fail --location --silent --show-error --output "$archive" "$base_url/$archive"
+          curl --fail --location --silent --show-error --output "$archive.sigstore.json" "$base_url/$archive.sigstore.json"
+          cosign verify-blob \
+            --bundle "$archive.sigstore.json" \
+            --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/${MCP_PUBLISHER_VERSION}" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            "$archive"
+          tar xzf "$archive" mcp-publisher
+          rm -f "$archive" "$archive.sigstore.json"
+
+      - name: Fill in server.json
+        env:
+          VERSION: ${{ needs.release.outputs.version }}
+          SHA256: ${{ needs.release.outputs.mcpb-sha256 }}
+        run: |
+          set -euo pipefail
+          url="https://github.com/${GITHUB_REPOSITORY}/releases/download/v${VERSION}/structural-mcp-csi-${VERSION}.mcpb"
+          # The bundle must be downloadable and match the hash clients will check.
+          curl --fail --location --silent --show-error --output bundle.mcpb "$url"
+          echo "${SHA256}  bundle.mcpb" | sha256sum --check
+          jq --arg v "$VERSION" --arg url "$url" --arg sha "$SHA256" \
+            '.version = $v | .packages[0].identifier = $url | .packages[0].fileSha256 = $sha' \
+            packaging/server.json > server.json
+          ./mcp-publisher validate server.json
+
+      - name: Publish to the MCP Registry
+        run: |
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish server.json
