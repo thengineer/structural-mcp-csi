@@ -11,7 +11,7 @@
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <RootNamespace>CsiMcp</RootNamespace>
     <Product>structural-mcp-csi</Product>
-    <Description>Unofficial MCP server for CSI ETABS and SAP2000. Not affiliated with Computers and Structures, Inc.</Description>
+    <Description>Unofficial MCP server that lets AI safely build, edit, analyse and design ETABS and SAP2000 models</Description>
     <Authors>thengineer</Authors>
     <Copyright>Copyright (c) 2026 thengineer</Copyright>
     <PackageLicenseExpression>GPL-3.0-only</PackageLicenseExpression>

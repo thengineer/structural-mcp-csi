@@ -1,0 +1,21 @@
+{
+  "name": "structural-mcp-csi",
+  "displayName": "Structural MCP for CSI ETABS & SAP2000",
+  "version": "0.3.0",
+  "description": "Let Claude safely build, edit, analyse and design your ETABS and SAP2000 models, with a skill that tells it when to step in. Unofficial; Windows only.",
+  "author": {
+    "name": "thengineer",
+    "url": "https://github.com/thengineer"
+  },
+  "homepage": "https://github.com/thengineer/structural-mcp-csi",
+  "repository": "https://github.com/thengineer/structural-mcp-csi",
+  "license": "GPL-3.0-only",
+  "keywords": [
+    "etabs",
+    "sap2000",
+    "csi",
+    "structural-engineering",
+    "mcp"
+  ],
+  "mcpServers": "https://github.com/thengineer/structural-mcp-csi/releases/latest/download/structural-mcp-csi.mcpb"
+}

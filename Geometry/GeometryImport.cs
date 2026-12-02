@@ -69,10 +69,9 @@ internal static class GeometryImport
             }
         }
 
-        eForce force = default; eLength length = default; eTemperature temperature = default;
-        Check(model.GetPresentUnits_2(ref force, ref length, ref temperature), "Read model units");
+        string length = ReadPresentUnits(model, "Read model units").Length;
         // Convert lengths locally so other sessions and unit-dependent design data are unaffected.
-        double scale = GeometryFile.Metres(file.Unit) / GeometryFile.Metres(length.ToString());
+        double scale = GeometryFile.Metres(file.Unit) / GeometryFile.Metres(length);
         double Coordinate(double value) => double.IsFinite(value * scale) ? value * scale : throw new McpException("Coordinate exceeds model units range.");
         foreach (var node in file.Nodes) { Coordinate(node.X); Coordinate(node.Y); Coordinate(node.Z); }
 

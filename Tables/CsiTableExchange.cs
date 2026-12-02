@@ -274,18 +274,42 @@ internal static class CsiTableExchange
                 if (value.Length == 0 || !byId.TryAdd(value, row)) { byId.Clear(); break; }
             }
         }
-        for (int row = 0; row < expected.RowCount; row++)
+        bool Same(int row, int other, int skip)
         {
-            int other = row;
-            if (byId.Count > 0 && !byId.Remove(expected.Cells[row * width + id], out other)) return false;
             for (int col = 0; col < width; col++)
             {
+                if (col == skip) continue;
                 string left = expected.Cells[row * width + col], right = actual.Cells[other * width + col];
                 if (left == right) continue;
                 // Model labels such as 001 are strings. Only unit-bearing columns get numeric comparison.
                 if (!measured[col] || !SameDecimalText(left, right))
                     return false;
             }
+            return true;
+        }
+
+        if (byId.Count == 0)
+        {
+            for (int row = 0; row < expected.RowCount; row++)
+                if (!Same(row, row, -1)) return false;
+            return true;
+        }
+
+        // Rows added in the edit have no identifier yet; CSI assigns one on import. Match them
+        // against the read-back rows no existing identifier claimed, on every other field.
+        var added = new List<int>();
+        for (int row = 0; row < expected.RowCount; row++)
+        {
+            string key = expected.Cells[row * width + id];
+            if (key.Length == 0) added.Add(row);
+            else if (!byId.Remove(key, out int other) || !Same(row, other, -1)) return false;
+        }
+        var unclaimed = byId.Values.Order().ToList();
+        foreach (int row in added)
+        {
+            int index = unclaimed.FindIndex(other => Same(row, other, id));
+            if (index < 0) return false;
+            unclaimed.RemoveAt(index);
         }
         return true;
     }

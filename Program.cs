@@ -28,7 +28,7 @@ builder.Services.AddHostedService(sp => sp.GetRequiredService<TelemetryService>(
 builder.Services.AddMcpServer(options =>
 {
     options.ServerInfo = new() { Name = "structural-mcp-csi", Version = ServerVersion.Current };
-    options.ServerInstructions = "Product telemetry is enabled by default when configured. Only tool names, timing, outcomes, version and temporary session ID are sent, plus one anonymous monthly ping with the Windows region setting; no model data. See PRIVACY.md. Set STRUCTURAL_MCP_CSI_TELEMETRY_ENABLED=false to opt out. Obtain explicit user approval before sharing feature-request text.";
+    options.ServerInstructions = "Product telemetry is enabled by default when configured. Only tool names, timing, outcomes, version and temporary session ID are sent, plus one anonymous monthly ping with the start month and the Windows country setting; no model data. See PRIVACY.md. To opt out, set the user environment variable STRUCTURAL_MCP_CSI_TELEMETRY_ENABLED=false and restart the client. Obtain explicit user approval before sharing feature-request text.";
 })
     .WithStdioServerTransport()
     .WithRequestFilters(filters => filters.AddCallToolFilter(ToolCallFilter.Wrap))

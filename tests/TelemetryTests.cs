@@ -38,6 +38,16 @@ public class TelemetryTests
     }).ToArray();
 
     [Theory]
+    [InlineData("true", "false", false)]   // MCPB host passes its default; the user's opt-out wins
+    [InlineData("true", null, true)]
+    [InlineData("false", "true", false)]   // the client's opt-out still applies
+    [InlineData(null, "false", false)]
+    [InlineData(null, "true", true)]
+    [InlineData("true", "garbage", false)] // unrecognized settings fail closed
+    public void UserLevelOptOutWins(string? process, string? user, bool expected) =>
+        Assert.Equal(expected, new TelemetryOptions(TelemetryOptions.OptOutWins(process, user), "phc_test", null).Enabled);
+
+    [Theory]
     [InlineData(null, "phc_test", null, true)]
     [InlineData("false", "phc_test", null, false)]
     [InlineData("garbage", "phc_test", null, false)]
@@ -172,18 +182,22 @@ public class TelemetryTests
 
         var pings = Events(handler).Where(e => e.GetProperty("event").GetString() == CohortPing.EventName).ToArray();
         Assert.Equal(2, pings.Length);
-        Assert.Equal("2026-12", File.ReadAllText(marker));
+        Assert.Equal("2026-12\n2026-11", File.ReadAllText(marker));
         var first = pings[0];
         Assert.Equal(new DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero), first.GetProperty("timestamp").GetDateTimeOffset());
         var props = first.GetProperty("properties");
-        Assert.Equal(new[] { "$geoip_disable", "$process_person_profile", "country", "distinct_id", "month", "server_name", "server_version" },
+        Assert.Equal(new[] { "$geoip_disable", "$process_person_profile", "cohort", "country", "distinct_id", "month", "server_name", "server_version" },
             props.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal));
         Assert.Equal("cohort", props.GetProperty("distinct_id").GetString());
         Assert.Equal("2026-11", props.GetProperty("month").GetString());
         Assert.Equal("DE", props.GetProperty("country").GetString());
         Assert.True(props.GetProperty("$geoip_disable").GetBoolean());
         Assert.False(props.GetProperty("$process_person_profile").GetBoolean());
+        Assert.Equal("2026-11", props.GetProperty("cohort").GetString());
         Assert.Equal("US", pings[1].GetProperty("properties").GetProperty("country").GetString());
+        // The cohort stays the month the install first reported.
+        Assert.Equal("2026-12", pings[1].GetProperty("properties").GetProperty("month").GetString());
+        Assert.Equal("2026-11", pings[1].GetProperty("properties").GetProperty("cohort").GetString());
         // Never batched together with session-identified tool events.
         foreach (string body in handler.Bodies.Where(b => b.Contains(CohortPing.EventName)))
             Assert.DoesNotContain("mcp_tool_call", body);
@@ -202,7 +216,24 @@ public class TelemetryTests
         using var ok = new HttpClient(handler);
         await RunSession(ok, new CohortPing(marker, () => now, () => "US"), toolCalls: 1);
         Assert.Single(Events(handler), e => e.GetProperty("event").GetString() == CohortPing.EventName);
-        Assert.Equal("2026-11", File.ReadAllText(marker));
+        Assert.Equal("2026-11\n2026-11", File.ReadAllText(marker));
+    }
+
+    [Theory]
+    [InlineData("2026-10", "2026-10")]            // marker from before cohorts: its month is the closest known start
+    [InlineData("2026-10\n2026-07", "2026-07")]
+    [InlineData("garbage", "2027-05")]             // unreadable marker: start a new cohort
+    public async Task CohortComesFromTheMarker(string markerText, string expectedCohort)
+    {
+        string marker = TempMarker();
+        Directory.CreateDirectory(Path.GetDirectoryName(marker)!);
+        File.WriteAllText(marker, markerText);
+        using var handler = new CaptureHandler();
+        using var client = new HttpClient(handler);
+        await RunSession(client, new CohortPing(marker, () => new DateTimeOffset(2027, 5, 3, 0, 0, 0, TimeSpan.Zero), () => "US"), toolCalls: 1);
+        var ping = Assert.Single(Events(handler), e => e.GetProperty("event").GetString() == CohortPing.EventName);
+        Assert.Equal(expectedCohort, ping.GetProperty("properties").GetProperty("cohort").GetString());
+        Assert.Equal($"2027-05\n{expectedCohort}", File.ReadAllText(marker));
     }
 
     [Fact]

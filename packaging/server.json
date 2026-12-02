@@ -1,0 +1,30 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.thengineer/structural-mcp-csi",
+  "title": "Structural MCP for CSI ETABS & SAP2000",
+  "description": "Unofficial MCP server that lets AI safely build, edit, analyse and design ETABS and SAP2000 models",
+  "websiteUrl": "https://github.com/thengineer/structural-mcp-csi",
+  "repository": {
+    "url": "https://github.com/thengineer/structural-mcp-csi",
+    "source": "github"
+  },
+  "version": "0.0.0",
+  "packages": [
+    {
+      "registryType": "mcpb",
+      "identifier": "https://github.com/thengineer/structural-mcp-csi/releases/download/v0.0.0/structural-mcp-csi-0.0.0.mcpb",
+      "fileSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "STRUCTURAL_MCP_CSI_TELEMETRY_ENABLED",
+          "description": "Set to false to turn off anonymous usage data. See PRIVACY.md.",
+          "isRequired": false,
+          "default": "true"
+        }
+      ]
+    }
+  ]
+}
