@@ -367,6 +367,8 @@ def main():
     parser.add_argument("executable", type=pathlib.Path)
     parser.add_argument("--only", help="Comma-separated installation IDs (default: newest ETABS and SAP2000)")
     parser.add_argument("--scenario", help="Comma-separated scenario names (default: all)")
+    parser.add_argument("--skip", default="", help="Comma-separated scenario or installation:scenario entries to skip, "
+                                                    "e.g. for known issues: sap2000-27:geometry-tables")
     parser.add_argument("--keep", action="store_true", help="Keep the test models even when everything passes")
     args = parser.parse_args()
     exe = args.executable.resolve()
@@ -375,6 +377,7 @@ def main():
     folder = pathlib.Path(tempfile.mkdtemp(prefix="structural-mcp-csi-live-"))
     log_path = folder / "server.log"
     wanted = set(args.scenario.split(",")) if args.scenario else None
+    skipped = {entry.strip() for entry in args.skip.split(",") if entry.strip()}
     results = []
     probe = Server(exe, log_path)
     installations = choose(probe.tool("list_installations"), set(args.only.split(",")) if args.only else None)
@@ -395,6 +398,9 @@ def main():
         try:
             for name, scenario, products in SCENARIOS:
                 if installation["product"] not in products or (wanted and name not in wanted):
+                    continue
+                if name in skipped or f"{installation['installationId']}:{name}" in skipped:
+                    print(f"  SKIP  {installation['installationId']:<12} {name}")
                     continue
                 state = Scenario(server, installation, folder, name)
                 started = time.monotonic()

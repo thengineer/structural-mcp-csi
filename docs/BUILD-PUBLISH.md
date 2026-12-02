@@ -82,21 +82,24 @@ One-time setup on GitHub:
 - Add the repository secret `POSTHOG_PROJECT_KEY` with the `phc_` project ingestion key. The workflow writes it to `telemetry.local.json` in the package, and the release fails without it.
 - The workflow runs in the `release` environment, which GitHub creates on the first run. To approve each release by hand, add yourself as a required reviewer under Settings > Environments > release.
 
-Before tagging, run the integration tests on a machine with ETABS and SAP2000 installed. GitHub's runners have no CSI licence, so they can't run them. Close your own CSI windows first, then run:
+Publish a version with `scripts/release.ps1` on a machine with ETABS and SAP2000 installed. GitHub's runners have no CSI licence, so the integration tests can only run locally. Close your own CSI windows first, then:
+
+```powershell
+./scripts/release.ps1 -Version 0.3.0          # 0.3.0-beta.1 publishes a prerelease
+```
+
+The script stops unless `main` is checked out, clean, identical to `origin/main`, and the tag is new. It runs the unit tests, publishes a self-contained package exactly as the release workflow does, and runs the integration tests against it. Only after you confirm does it create and push the tag `v0.3.0`, which starts the release workflow.
+
+Skip scenarios only for known, logged issues, for example `-Skip 'sap2000-27:geometry-tables'` while CSI-013 is open. Skipped scenarios are printed as SKIP. Use `-Only etabs-23,sap2000-27` to choose installations.
+
+The integration tests (`tests/integration/live_test.py`) can also run on their own against any build:
 
 ```powershell
 dotnet build structural-mcp-csi.csproj -c Release
 python tests/integration/live_test.py bin/Release/net8.0-windows/structural-mcp-csi.exe
 ```
 
-The tests drive the real server over MCP and build disposable models from scratch in a temporary folder. By default they run on the newest ETABS and SAP2000. Use `--only etabs-23,sap2000-27` to choose installations and `--scenario` to choose scenarios. If anything fails, the models, the server log and `report.json` are kept for inspection.
-
-To publish a version:
-
-```powershell
-git tag v0.3.0          # v0.3.0-beta.1 publishes a prerelease
-git push origin v0.3.0
-```
+They drive the real server over MCP and build disposable models from scratch in a temporary folder. By default they run on the newest ETABS and SAP2000; `--only`, `--scenario` and `--skip` narrow the run. If anything fails, the models, the server log and `report.json` are kept for inspection.
 
 The tag sets the version and overrides `<Version>` in the project file. The workflow builds a self-contained win-x64 package, checks that it contains no `CSiAPIv1.dll`, runs the smoke test, and attaches the zip, its `.sha256` file and a build provenance attestation to a new GitHub release.
 
