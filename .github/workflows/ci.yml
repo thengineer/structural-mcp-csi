@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - name: Get CSI API compile reference
+        id: csi
+        run: ./scripts/ci/Get-CsiApiReference.ps1 -Destination "$env:RUNNER_TEMP/csi-api"
+
+      - name: Test
+        run: dotnet test tests -c Release "-p:CsiApiPath=${{ steps.csi.outputs.path }}"
+
+      - name: Publish (self-contained, win-x64)
+        run: >
+          dotnet publish structural-mcp-csi.csproj -c Release -r win-x64 --self-contained
+          -o "$env:RUNNER_TEMP/app" "-p:CsiApiPath=${{ steps.csi.outputs.path }}"
+
+      - name: Check package contents
+        run: |
+          $app = "$env:RUNNER_TEMP/app"
+          foreach ($required in 'structural-mcp-csi.exe', 'LICENSE', 'PRIVACY.md') {
+            if (-not (Test-Path "$app/$required")) { throw "$required is missing from the package." }
+          }
+          # CSI's assembly must never be redistributed; the server loads it from the user's installation.
+          if (Get-ChildItem $app -Recurse -Filter CSiAPIv1.dll) { throw 'CSiAPIv1.dll must not be shipped.' }
+
+      - name: Smoke test (no CSI installed, telemetry off)
+        run: python scripts/smoke-telemetry.py "$env:RUNNER_TEMP/app/structural-mcp-csi.exe"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: structural-mcp-csi-win-x64
+          path: ${{ runner.temp }}/app
+          retention-days: 7

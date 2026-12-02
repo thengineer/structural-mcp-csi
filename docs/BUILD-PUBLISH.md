@@ -72,3 +72,23 @@ Environment variables override those values; missing or invalid configuration
 disables sending, and only the EU ingestion host is accepted. Do not use a
 personal/admin API key. See [PRIVACY.md](../PRIVACY.md) for data fields, opt-out,
 feedback approval and retention. Keep the privacy notice with any distribution.
+
+## Release
+
+Releases are built by GitHub Actions (`.github/workflows/release.yml`), not locally. CI (`ci.yml`) runs the same build, tests and offline smoke test on every push and pull request.
+
+One-time setup on GitHub:
+
+- Add the repository secret `POSTHOG_PROJECT_KEY` with the `phc_` project ingestion key. The workflow writes it to `telemetry.local.json` in the package, and the release fails without it.
+- The workflow runs in the `release` environment, which GitHub creates on the first run. To approve each release by hand, add yourself as a required reviewer under Settings > Environments > release.
+
+To publish a version:
+
+```powershell
+git tag v0.3.0          # v0.3.0-beta.1 publishes a prerelease
+git push origin v0.3.0
+```
+
+The tag sets the version and overrides `<Version>` in the project file. The workflow builds a self-contained win-x64 package, checks that it contains no `CSiAPIv1.dll`, runs the smoke test, and attaches the zip, its `.sha256` file and a build provenance attestation to a new GitHub release.
+
+CI has no CSI installation. It compiles against API 2.12 from the third-party NuGet package `CSIAPIv1-All`, pinned by SHA-256 in `scripts/ci/Get-CsiApiReference.ps1`. That DLL is never shipped.

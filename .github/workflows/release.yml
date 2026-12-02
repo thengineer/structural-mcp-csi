@@ -1,0 +1,106 @@
+name: Release
+
+# Push a tag such as v0.3.0 (or v0.3.0-beta.1 for a prerelease) to publish a GitHub release.
+# The tag is the version: it overrides <Version> in the project file.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write      # create the release
+  id-token: write      # build provenance attestation
+  attestations: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    environment: release
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Read version from tag
+        id: version
+        run: |
+          $tag = '${{ github.ref_name }}'
+          if ($tag -notmatch '^v(\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?)$') { throw "Tag '$tag' is not v<major>.<minor>.<patch>[-prerelease]." }
+          "version=$($Matches[1])" >> $env:GITHUB_OUTPUT
+          "prerelease=$([bool]$Matches[2])".ToLower() >> $env:GITHUB_OUTPUT
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - name: Get CSI API compile reference
+        id: csi
+        run: ./scripts/ci/Get-CsiApiReference.ps1 -Destination "$env:RUNNER_TEMP/csi-api"
+
+      - name: Test
+        run: dotnet test tests -c Release "-p:CsiApiPath=${{ steps.csi.outputs.path }}"
+
+      - name: Configure telemetry
+        env:
+          POSTHOG_PROJECT_KEY: ${{ secrets.POSTHOG_PROJECT_KEY }}
+        run: |
+          # The ingestion key is public by design (it can only send events), but stays out of Git.
+          if ($env:POSTHOG_PROJECT_KEY -notmatch '^phc_\w+$') { throw 'Secret POSTHOG_PROJECT_KEY is missing or not a phc_ project key.' }
+          @{ STRUCTURAL_MCP_CSI_POSTHOG_KEY = $env:POSTHOG_PROJECT_KEY
+             STRUCTURAL_MCP_CSI_POSTHOG_HOST = 'https://eu.i.posthog.com' } |
+            ConvertTo-Json | Set-Content telemetry.local.json -Encoding utf8NoBOM
+
+      - name: Publish (self-contained, win-x64)
+        run: >
+          dotnet publish structural-mcp-csi.csproj -c Release -r win-x64 --self-contained
+          -o "$env:RUNNER_TEMP/app" "-p:CsiApiPath=${{ steps.csi.outputs.path }}"
+          "-p:Version=${{ steps.version.outputs.version }}"
+
+      - name: Check package contents
+        run: |
+          $app = "$env:RUNNER_TEMP/app"
+          foreach ($required in 'structural-mcp-csi.exe', 'LICENSE', 'PRIVACY.md', 'telemetry.local.json') {
+            if (-not (Test-Path "$app/$required")) { throw "$required is missing from the package." }
+          }
+          if (Get-ChildItem $app -Recurse -Filter CSiAPIv1.dll) { throw 'CSiAPIv1.dll must not be shipped.' }
+
+      - name: Smoke test (no CSI installed, telemetry off)
+        run: |
+          $output = python scripts/smoke-telemetry.py "$env:RUNNER_TEMP/app/structural-mcp-csi.exe"
+          if ($LASTEXITCODE -ne 0) { $output; throw 'Smoke test failed.' }
+          $output
+          if (-not ($output -match '^Version: ${{ steps.version.outputs.version }}$')) { throw 'Server reports the wrong version.' }
+
+      - name: Package
+        id: package
+        run: |
+          $name = "structural-mcp-csi-${{ steps.version.outputs.version }}-win-x64.zip"
+          $zip = "$env:RUNNER_TEMP/$name"
+          Compress-Archive "$env:RUNNER_TEMP/app/*" $zip
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $name" | Set-Content "$zip.sha256" -Encoding ascii -NoNewline
+          "zip=$zip" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ steps.package.outputs.zip }}
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $zip = '${{ steps.package.outputs.zip }}'
+          $notes = @"
+          Unofficial MCP server for CSI ETABS and SAP2000. Not affiliated with Computers and Structures, Inc.
+
+          **Install:** unzip anywhere and register ``structural-mcp-csi.exe`` with your MCP client. Requires 64-bit Windows and a licensed ETABS or SAP2000 installation; .NET is included.
+
+          **Verify:** compare the SHA-256 with the ``.sha256`` file, or run ``gh attestation verify <zip> --repo ${{ github.repository }}``. The executable is not code-signed, so Windows SmartScreen may warn when it is downloaded with a browser.
+
+          Usage data is on by default and can be turned off; see [PRIVACY.md](https://github.com/${{ github.repository }}/blob/${{ github.ref_name }}/PRIVACY.md).
+          "@
+          $flags = @('--title', '${{ github.ref_name }}', '--notes', $notes, '--generate-notes', '--verify-tag')
+          if ('${{ steps.version.outputs.prerelease }}' -eq 'true') { $flags += '--prerelease' }
+          gh release create '${{ github.ref_name }}' $zip "$zip.sha256" @flags
+          if ($LASTEXITCODE -ne 0) { throw 'gh release create failed.' }
