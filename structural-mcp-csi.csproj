@@ -32,6 +32,6 @@
     <Reference Include="CSiAPIv1" HintPath="$(CsiApiPath)" Private="false" />
     <PackageReference Include="ModelContextProtocol" Version="1.4.0" />
     <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.7" />
-    <PackageReference Include="CsvHelper" Version="33.1.0" />
+    <PackageReference Include="CsvHelper" Version="34.1.0" />
   </ItemGroup>
 </Project>
