@@ -82,6 +82,15 @@ One-time setup on GitHub:
 - Add the repository secret `POSTHOG_PROJECT_KEY` with the `phc_` project ingestion key. The workflow writes it to `telemetry.local.json` in the package, and the release fails without it.
 - The workflow runs in the `release` environment, which GitHub creates on the first run. To approve each release by hand, add yourself as a required reviewer under Settings > Environments > release.
 
+Before tagging, run the integration tests on a machine with ETABS and SAP2000 installed. GitHub's runners have no CSI licence, so they can't run them. Close your own CSI windows first, then run:
+
+```powershell
+dotnet build structural-mcp-csi.csproj -c Release
+python tests/integration/live_test.py bin/Release/net8.0-windows/structural-mcp-csi.exe
+```
+
+The tests drive the real server over MCP and build disposable models from scratch in a temporary folder. By default they run on the newest ETABS and SAP2000. Use `--only etabs-23,sap2000-27` to choose installations and `--scenario` to choose scenarios. If anything fails, the models, the server log and `report.json` are kept for inspection.
+
 To publish a version:
 
 ```powershell

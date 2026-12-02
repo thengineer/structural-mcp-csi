@@ -3,3 +3,4 @@ obj/
 testdata/
 private-docs/
 telemetry.local.json
+__pycache__/

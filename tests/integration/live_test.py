@@ -1,0 +1,434 @@
+"""Integration tests: drive the real server over MCP stdio against installed ETABS and SAP2000.
+
+Run before every release on a machine with CSI products (GitHub runners have none):
+
+    python tests/integration/live_test.py <path-to-structural-mcp-csi.exe> [--only etabs-23,sap2000-27] [--keep]
+
+Each scenario builds its models from scratch in a temporary folder and never touches existing
+models or CSI windows. Close your own ETABS/SAP2000 first: a CSI licence may allow only one
+instance. The server under test runs with telemetry disabled.
+"""
+import argparse
+import csv
+import json
+import os
+import pathlib
+import queue
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import traceback
+
+CALL_TIMEOUT = 600  # seconds per tool call; the small test models need far less
+CSI_IMAGES = {"etabs.exe", "sap2000.exe", "safe.exe", "csibridge.exe"}
+
+# Per-product facts: table keys, field names and a small template that analyses quickly.
+PROFILES = {
+    "SAP2000": {
+        "extension": ".sdb",
+        "template": {"type": "frame2D", "frameType": "PortalFrame", "stories": 1, "storyHeight": 3.5,
+                     "bays": 1, "bayWidth": 6},
+        "frame_table": "Connectivity - Frame",
+        "section_table": "Frame Section Assignments",
+        "new_beam": ((0, 5, 3.5), (6, 5, 3.5)),
+        "pattern_type_field": "DesignType",
+        "vertical_reaction": "F3",
+    },
+    "ETABS": {
+        "extension": ".edb",
+        "template": {"type": "steelDeck", "stories": 2, "typicalStoryHeight": 3.5, "bottomStoryHeight": 4,
+                     "gridLinesX": 3, "gridLinesY": 3, "spacingX": 6, "spacingY": 6},
+        "frame_table": "Beam Object Connectivity",
+        "section_table": "Frame Assignments - Section Properties",
+        "new_beam": ((0, 3, 4), (6, 3, 4)),
+        "pattern_type_field": "Type",
+        "vertical_reaction": "FZ",
+    },
+}
+
+
+class ToolError(Exception):
+    pass
+
+
+class CheckFailed(Exception):
+    pass
+
+
+def check(condition, message):
+    if not condition:
+        raise CheckFailed(message)
+
+
+class Server:
+    """Minimal MCP stdio client with a timeout on every request."""
+
+    def __init__(self, exe, log_path):
+        env = dict(os.environ, STRUCTURAL_MCP_CSI_TELEMETRY_ENABLED="false")
+        self._log = open(log_path, "ab")
+        self._process = subprocess.Popen([str(exe)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                         stderr=self._log, text=True, encoding="utf-8", env=env)
+        self._lines = queue.Queue()
+        threading.Thread(target=self._pump, daemon=True).start()
+        self._id = 0
+        init = self._request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                            "clientInfo": {"name": "live-test", "version": "1"}}, 60)
+        self.version = init["serverInfo"]["version"]
+        self._send({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}})
+
+    def _pump(self):
+        for line in self._process.stdout:
+            self._lines.put(line)
+        self._lines.put(None)
+
+    def _send(self, message):
+        self._process.stdin.write(json.dumps(message) + "\n")
+        self._process.stdin.flush()
+
+    def _request(self, method, params, timeout=CALL_TIMEOUT):
+        self._id += 1
+        ident = self._id
+        self._send({"jsonrpc": "2.0", "id": ident, "method": method, "params": params})
+        deadline = time.monotonic() + timeout
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(f"{method} did not answer within {timeout} s")
+            try:
+                line = self._lines.get(timeout=remaining)
+            except queue.Empty:
+                continue
+            if line is None:
+                raise ToolError("The server exited")
+            message = json.loads(line)
+            if message.get("id") != ident:
+                continue
+            if "error" in message:
+                raise ToolError(f"{method}: {message['error'].get('message')}")
+            return message["result"]
+
+    def tool(self, name, **arguments):
+        result = self._request("tools/call", {"name": name, "arguments": arguments})
+        text = "".join(c.get("text", "") for c in result.get("content", []) if c.get("type") == "text")
+        if result.get("isError"):
+            raise ToolError(f"{name}: {text}")
+        if not text:
+            return None
+        try:
+            return json.loads(text)
+        except json.JSONDecodeError:
+            return text
+
+    def close(self):
+        try:
+            self._process.stdin.close()
+            self._process.wait(timeout=120)
+        except Exception:
+            self._process.kill()
+            self._process.wait()
+        finally:
+            self._log.close()
+
+
+class Scenario:
+    """State for one scenario on one installation. Tracks sessions so failures still close them."""
+
+    def __init__(self, server, installation, folder, name):
+        self.server = server
+        self.installation = installation
+        self.id = installation["installationId"]
+        self.product = installation["product"]
+        self.profile = PROFILES[self.product]
+        self.folder = folder / f"{self.id}-{name}"
+        self.folder.mkdir(parents=True)
+        self.sessions = set()
+        self.steps = []
+
+    def call(self, name, **arguments):
+        started = time.monotonic()
+        try:
+            return self.server.tool(name, **arguments)
+        finally:
+            self.steps.append(f"{name} {time.monotonic() - started:.1f}s")
+
+    def model(self, stem):
+        return str(self.folder / f"{stem}{self.profile['extension']}")
+
+    def opened(self, session_id):
+        check(isinstance(session_id, str) and len(session_id) == 36, f"Expected a session ID, got {session_id!r}")
+        self.sessions.add(session_id)
+        return session_id
+
+    def close(self, session_id, **arguments):
+        self.call("close_model", sessionId=session_id, **arguments)
+        self.sessions.discard(session_id)
+
+    def new_template_model(self, stem):
+        return self.opened(self.call("new_model_from_template", installationId=self.id, modelPath=self.model(stem),
+                                     template=self.profile["template"], units="kN_m_C"))
+
+    def read_table(self, session_id, table_key, **arguments):
+        directory = tempfile.mkdtemp(dir=self.folder, prefix="export-")
+        exports = self.call("read_database", sessionId=session_id, directory=directory, tableKeys=[table_key], **arguments)
+        check(len(exports) == 1 and exports[0]["tableKey"] == table_key, f"Unexpected export {exports!r}")
+        return directory, exports[0]["csvPath"], read_csv(exports[0]["csvPath"])
+
+    def cleanup(self):
+        for session_id in list(self.sessions):
+            try:
+                self.close(session_id, saveChanges=False)
+            except Exception as error:  # report, but keep closing the rest
+                self.steps.append(f"cleanup failed for {session_id}: {error}")
+
+
+def read_csv(path):
+    with open(path, newline="", encoding="utf-8-sig") as file:
+        return list(csv.DictReader(file))
+
+
+def column(rows, *candidates):
+    """First header equal to a candidate, else first containing one, case-insensitive."""
+    headers = list(rows[0]) if rows else []
+    for match in (str.__eq__, str.__contains__):
+        for wanted in candidates:
+            for header in headers:
+                if match(header.lower(), wanted.lower()):
+                    return header
+    raise CheckFailed(f"No column like {candidates} in {headers}")
+
+
+def same_release(saved, installed):
+    return saved.split(".")[:2] == installed.split(".")[:2]
+
+
+# ---------------------------------------------------------------------------- scenarios
+
+def lifecycle(s):
+    """Create, set units, save, read the header, switch models in one instance, reopen."""
+    first, second = s.model("first"), s.model("second")
+    session = s.opened(s.call("new_blank_model", installationId=s.id, modelPath=first, units="kN_m_C"))
+    info = s.call("model_info", sessionId=session)
+    check(info["product"] == s.product and info["installationId"] == s.id, f"Wrong product: {info}")
+    check(info["mode"] == "ReadWrite" and not info["isLocked"], f"New model not editable: {info}")
+    check((info["units"]["force"], info["units"]["length"]) == ("kN", "m"), f"Units not kN/m: {info['units']}")
+    units = s.call("set_present_units", sessionId=session, units="kip_ft_F")
+    check((units["force"], units["length"]) == ("kip", "ft"), f"Units not kip/ft: {units}")
+    s.close(session)
+    check(os.path.exists(first), "Closing a ReadWrite session did not leave a saved model")
+
+    header = s.call("get_model_version", modelPath=first)
+    check(header["product"] == s.product, f"Header product {header}")
+    check(same_release(header["savedWithVersion"], s.installation["productVersion"]),
+          f"Saved with {header['savedWithVersion']}, expected {s.installation['productVersion']}")
+
+    session = s.opened(s.call("new_blank_model", installationId=s.id, modelPath=second))
+    switched = s.call("switch_model", sessionId=session, modelPath=first, mode="ReadOnly", saveChanges=True)
+    check(switched == session, "switch_model did not keep the session ID")
+    info = s.call("model_info", sessionId=session)
+    check(os.path.samefile(info["modelPath"], first) and info["mode"] == "ReadOnly", f"Switch went wrong: {info}")
+    s.close(session)
+
+    session = s.opened(s.call("open_model", modelPath=second, mode="ReadWrite"))
+    info = s.call("model_info", sessionId=session)
+    check(info["installationId"] == s.id, f"open_model chose {info['installationId']}, expected {s.id}")
+    s.close(session, saveChanges=False)
+
+
+def geometry_is_visible_to_tables(s):
+    """add_geometry, then find the new beam in a table export without reopening (CSI-001)."""
+    session = s.new_template_model("geometry")
+    _, _, assignments = s.read_table(session, s.profile["section_table"])
+    check(assignments, "The template model has no frame section assignments")
+    section_column = column(assignments, "AnalSect", "SectProp", "Sect")
+    section = next(row[section_column] for row in assignments if row[section_column])
+    (x1, y1, z1), (x2, y2, z2) = s.profile["new_beam"]
+    tsv = s.folder / "beam.tsv"
+    tsv.write_text(f"[units]\nm\n[nodes]\n{x1}\t{y1}\t{z1}\t_\t_\n{x2}\t{y2}\t{z2}\t_\t_\n"
+                   f"[frames]\n1\t2\tIT-BEAM\t{section}\n", encoding="utf-8")
+    resolved = s.call("add_geometry", sessionId=session, path=str(tsv))
+    check(os.path.exists(resolved), f"No resolved geometry file at {resolved}")
+    _, _, frames = s.read_table(session, s.profile["frame_table"])
+    check(any("IT-BEAM" in row.values() for row in frames), f"IT-BEAM missing from {s.profile['frame_table']}")
+    s.close(session, saveChanges=False)
+
+
+def table_edit_round_trip(s):
+    """Export for editing, add a load pattern, apply, and read it back."""
+    session = s.opened(s.call("new_blank_model", installationId=s.id, modelPath=s.model("tables"), units="kN_m_C"))
+    table = "Load Pattern Definitions"
+    directory, path, rows = s.read_table(session, table, mode="ForEditing")
+    check(rows, "No load patterns exported")
+    name = column(rows, "LoadPat", "Name")
+    added = {key: "" for key in rows[0]} | {name: "IT_LIVE", s.profile["pattern_type_field"]: "Live", "SelfWtMult": "0"}
+    for key in ("IsAuto",):
+        if key in added:
+            added[key] = "No"
+    with open(path, encoding="utf-8-sig", newline="") as file:
+        had_bom = open(path, "rb").read(3) == b"\xef\xbb\xbf"
+        header = next(csv.reader(file))
+    with open(path, "w", encoding="utf-8-sig" if had_bom else "utf-8", newline="") as file:
+        writer = csv.DictWriter(file, fieldnames=header)
+        writer.writeheader()
+        writer.writerows(rows + [added])
+    result = s.call("apply_database", sessionId=session, directory=directory, tableKeys=[table])
+    check(result["fatalErrors"] == 0 and result["errors"] == 0, f"Import errors: {result}")
+    check(table in result["verifiedTableKeys"], f"Import not verified: {result}")
+    _, _, after = s.read_table(session, table)
+    check(any(row[name] == "IT_LIVE" for row in after), "IT_LIVE missing after import")
+    s.close(session, saveChanges=False)
+
+
+def analysis_and_results(s):
+    """Run analysis, check case status, read reactions, refresh, unlock."""
+    session = s.new_template_model("analysis")
+    run = s.call("run_analysis", sessionId=session)
+    check(run["outcome"] == "Completed" and run["solverCompleted"] and run["logFresh"], f"Analysis: {run}")
+    errors = [d for d in run["diagnostics"] if d["severity"].lower() in ("error", "fatal")]
+    check(not errors, f"Solver errors: {errors}")
+    selections = s.call("list_result_selections", sessionId=session)
+    dead = next((c for c in selections["cases"] if c.lower() == "dead"), None)
+    check(dead, f"No dead load case in {selections['cases']}")
+    info = s.call("model_info", sessionId=session)
+    check(info["isLocked"], "Model not locked after analysis")
+    check(any(c["caseName"] == dead and c["status"] == "Finished" for c in info["cases"]), f"Cases: {info['cases']}")
+    _, _, reactions = s.read_table(session, "Joint Reactions", cases=[dead])
+    check(reactions, "No joint reactions")
+    vertical = column(reactions, s.profile["vertical_reaction"])
+    total = sum(float(row[vertical]) for row in reactions)
+    check(total > 0, f"Vertical reactions under {dead} sum to {total}, expected an upward total")
+    refreshed = s.call("refresh_analysis", sessionId=session)
+    check(refreshed["outcome"] == "Completed", f"refresh_analysis: {refreshed}")
+    unlocked = s.call("unlock_model", sessionId=session)
+    check(unlocked["changed"] and not unlocked["isLocked"], f"unlock_model: {unlocked}")
+    s.close(session, saveChanges=False)
+
+
+def etabs_stories(s):
+    """Replace the story layout and read it back."""
+    session = s.opened(s.call("new_blank_model", installationId=s.id, modelPath=s.model("stories"), units="kN_m_C"))
+    layout = s.call("set_story_definitions", sessionId=session, baseElevation=0,
+                    stories=[{"name": "IT-L1", "height": 4}, {"name": "IT-L2", "height": 3}])
+    levels = {level["name"]: level for level in layout["stories"]}
+    check(abs(levels["IT-L1"]["elevation"] - 4) < 1e-6 and abs(levels["IT-L2"]["elevation"] - 7) < 1e-6,
+          f"Story elevations: {layout}")
+    info = s.call("model_info", sessionId=session)
+    check({"IT-L1", "IT-L2"} <= set(info["storyNames"] or []), f"Story names: {info['storyNames']}")
+    s.close(session, saveChanges=False)
+
+
+SCENARIOS = [
+    ("lifecycle", lifecycle, {"SAP2000", "ETABS"}),
+    ("geometry-tables", geometry_is_visible_to_tables, {"SAP2000", "ETABS"}),
+    ("table-edit", table_edit_round_trip, {"SAP2000", "ETABS"}),
+    ("analysis", analysis_and_results, {"SAP2000", "ETABS"}),
+    ("etabs-stories", etabs_stories, {"ETABS"}),
+]
+
+
+# ---------------------------------------------------------------------------- runner
+
+def csi_processes():
+    output = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True, check=True).stdout
+    return {int(row[1]): row[0] for row in csv.reader(output.splitlines()) if row and row[0].lower() in CSI_IMAGES}
+
+
+def wait_for_exit(before, seconds=90):
+    deadline = time.monotonic() + seconds
+    while True:
+        leftover = {pid: name for pid, name in csi_processes().items() if pid not in before}
+        if not leftover or time.monotonic() > deadline:
+            return leftover
+        time.sleep(2)
+
+
+def choose(installations, only):
+    if only:
+        chosen = [i for i in installations if i["installationId"] in only]
+        missing = set(only) - {i["installationId"] for i in chosen}
+        if missing:
+            sys.exit(f"Not installed: {', '.join(sorted(missing))}")
+        return chosen
+    newest = {}
+    for installation in installations:
+        if installation["product"] in PROFILES:
+            key = installation["product"]
+            version = tuple(int(p) for p in (installation["productVersion"] or "0").split("."))
+            if key not in newest or version > newest[key][0]:
+                newest[key] = (version, installation)
+    return [entry[1] for entry in newest.values()]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("executable", type=pathlib.Path)
+    parser.add_argument("--only", help="Comma-separated installation IDs (default: newest ETABS and SAP2000)")
+    parser.add_argument("--scenario", help="Comma-separated scenario names (default: all)")
+    parser.add_argument("--keep", action="store_true", help="Keep the test models even when everything passes")
+    args = parser.parse_args()
+    exe = args.executable.resolve()
+    check(exe.exists(), f"{exe} not found")
+
+    folder = pathlib.Path(tempfile.mkdtemp(prefix="structural-mcp-csi-live-"))
+    log_path = folder / "server.log"
+    wanted = set(args.scenario.split(",")) if args.scenario else None
+    results = []
+    probe = Server(exe, log_path)
+    installations = choose(probe.tool("list_installations"), set(args.only.split(",")) if args.only else None)
+    probe.close()
+
+    # Existing CSI processes are never touched; they only must not be a product under test.
+    running = csi_processes()
+    products = {i["product"].lower() for i in installations}
+    blocking = {pid: name for pid, name in running.items() if name.lower().removesuffix(".exe") in products}
+    if blocking:
+        shutil.rmtree(folder, ignore_errors=True)
+        sys.exit("Close these CSI programs first (a licence may allow only one instance): "
+                 + ", ".join(f"{name} (PID {pid})" for pid, name in blocking.items()))
+    print(f"Server {probe.version}; testing {', '.join(i['installationId'] for i in installations)}; models in {folder}")
+
+    for installation in installations:
+        server = Server(exe, log_path)
+        try:
+            for name, scenario, products in SCENARIOS:
+                if installation["product"] not in products or (wanted and name not in wanted):
+                    continue
+                state = Scenario(server, installation, folder, name)
+                started = time.monotonic()
+                try:
+                    scenario(state)
+                    outcome, detail = "PASS", ""
+                except (CheckFailed, ToolError, TimeoutError) as error:
+                    outcome, detail = "FAIL", str(error)
+                except Exception:
+                    outcome, detail = "FAIL", traceback.format_exc(limit=3)
+                finally:
+                    state.cleanup()
+                if server_sessions := server.tool("list_sessions"):
+                    outcome, detail = "FAIL", (detail + f" Sessions left open: {server_sessions}").strip()
+                seconds = time.monotonic() - started
+                results.append({"installation": installation["installationId"], "scenario": name, "outcome": outcome,
+                                "seconds": round(seconds, 1), "detail": detail, "steps": state.steps})
+                print(f"  {outcome}  {installation['installationId']:<12} {name:<16} {seconds:6.1f}s  {detail[:300]}")
+        finally:
+            server.close()
+        leftover = wait_for_exit(running)
+        if leftover:
+            results.append({"installation": installation["installationId"], "scenario": "process-cleanup",
+                            "outcome": "FAIL", "detail": f"CSI processes still running: {leftover}"})
+            print(f"  FAIL  {installation['installationId']:<12} process-cleanup  still running: {leftover}")
+
+    (folder / "report.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
+    failed = [r for r in results if r["outcome"] != "PASS"]
+    print(f"\n{len(results) - len(failed)} passed, {len(failed)} failed.")
+    if failed or args.keep:
+        print(f"Models, server log and report.json kept in {folder}")
+    else:
+        shutil.rmtree(folder, ignore_errors=True)
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()
