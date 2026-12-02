@@ -5,6 +5,7 @@
   "version": "0.0.0",
   "description": "Unofficial MCP server that lets AI safely build, edit, analyse and design ETABS and SAP2000 models",
   "long_description": "Turn your AI assistant into a hands-on ETABS and SAP2000 operator. It builds and edits models, reaches every database table (loads, assignments, design preferences, results), runs analysis and design, and hands you the numbers, all through CSI's official API on your own computer.\n\nSafe by default: read-only modes, no accidental version upgrades, and every edit is read back and verified. It works in its own CSI window, never the one you're working in.\n\nRequires a licensed ETABS or SAP2000. Anonymous usage data can be turned off in the settings.\n\nIndependent project: not affiliated with, endorsed by or supported by Computers and Structures, Inc. ETABS, SAP2000 and CSI are trademarks of their respective owners.",
+  "icon": "icon.png",
   "author": {
     "name": "thengineer",
     "url": "https://github.com/thengineer"

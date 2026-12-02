@@ -24,7 +24,7 @@ $stage = Join-Path ([IO.Path]::GetTempPath()) "mcpb-$([Guid]::NewGuid().ToString
 try {
     New-Item -ItemType Directory -Force (Join-Path $stage 'server') | Out-Null
     Copy-Item (Join-Path $App '*') (Join-Path $stage 'server') -Recurse
-    Copy-Item (Join-Path $root 'LICENSE'), (Join-Path $root 'PRIVACY.md') $stage
+    Copy-Item (Join-Path $root 'LICENSE'), (Join-Path $root 'PRIVACY.md'), (Join-Path $root 'assets/icon.png') $stage
 
     $manifest = Get-Content (Join-Path $root 'packaging/mcpb/manifest.json') -Raw | ConvertFrom-Json -AsHashtable
     $manifest.version = $Version
