@@ -19,6 +19,8 @@ def main():
     env = dict(os.environ, CSI_MCP_TELEMETRY_ENABLED=str(args.live).lower())
     with tempfile.TemporaryDirectory() as folder:
         env["CSI_MCP_FEEDBACK_PATH"] = str(pathlib.Path(folder) / "feedback.jsonl")
+        # Keep the real monthly marker untouched; a --live run sends one synthetic cohort ping.
+        env["CSI_MCP_COHORT_PATH"] = str(pathlib.Path(folder) / "cohort-ping")
         with tempfile.TemporaryFile(mode="w+b") as stderr:
             process = subprocess.Popen([str(args.executable.resolve())], stdin=subprocess.PIPE,
                                        stdout=subprocess.PIPE, stderr=stderr, text=True, env=env)
@@ -65,11 +67,20 @@ def main():
                     result = response.get("result", {})
                     print(name, "error" if "error" in response or result.get("isError") else "success")
                     if name == "request_feature":
-                        assert not result.get("isError") and "error" not in response, "Feedback failed"
-                        receipt = json.loads(result["content"][0]["text"])
-                        queued = receipt.get("queuedForPostHog", receipt.get("QueuedForPostHog"))
-                        assert queued is args.live, "Unexpected cloud feedback queue state"
-                        print("Feedback queued:", queued)
+                        failed = "error" in response or bool(result.get("isError"))
+                        # Feedback requires telemetry: opted out it must be refused, live it must be accepted.
+                        if failed is args.live:
+                            process.kill()
+                            process.wait()
+                            stderr.seek(0)
+                            print("Response:", json.dumps(response))
+                            print("Server log:\n" + stderr.read().decode("utf-8", errors="replace"))
+                            raise AssertionError("Unexpected feedback outcome")
+                        if args.live:
+                            receipt = json.loads(result["content"][0]["text"])
+                            submitted = receipt.get("submittedToPostHog", receipt.get("SubmittedToPostHog"))
+                            assert submitted is True, "Feedback not confirmed by PostHog"
+                        print("Feedback submitted:", args.live)
                 rpc("tools/call", {"name": "synthetic_unknown_tool", "arguments": {}})
                 process.stdin.close()
                 assert process.wait(timeout=20) == 0

@@ -25,10 +25,10 @@ public class TelemetryTests
         }
     }
 
-    private static TelemetryService NewService(HttpClient client, string? enabled = null)
+    private static TelemetryService NewService(HttpClient client, string? enabled = null, CohortPing? cohort = null)
     {
         var options = new TelemetryOptions(enabled, "phc_test", null);
-        return new(options, new PostHogClient(client, options), NullLogger<TelemetryService>.Instance);
+        return new(options, new PostHogClient(client, options), NullLogger<TelemetryService>.Instance, cohort);
     }
 
     private static JsonElement[] Events(CaptureHandler handler) => handler.Bodies.SelectMany(body =>
@@ -146,6 +146,97 @@ public class TelemetryTests
         Assert.DoesNotContain("private-", string.Join("", handler.Bodies));
         Assert.DoesNotContain("secret-unknown-tool", string.Join("", handler.Bodies));
     }
+
+    private static async Task RunSession(HttpClient client, CohortPing cohort, int toolCalls = 3, string? enabled = null)
+    {
+        using var telemetry = NewService(client, enabled, cohort);
+        await telemetry.StartAsync(default);
+        for (int i = 0; i < toolCalls; i++) telemetry.RecordToolCall("list_sessions", 1, ToolOutcome.Success);
+        await telemetry.StopAsync(default);
+    }
+
+    private static string TempMarker() => Path.Combine(Path.GetTempPath(), "csi-mcp-tests", Guid.NewGuid().ToString("N"), "cohort-ping");
+
+    [Fact]
+    public async Task CohortPingIsSentOncePerMonthWithoutAnyIdentifier()
+    {
+        using var handler = new CaptureHandler();
+        using var client = new HttpClient(handler);
+        string marker = TempMarker();
+        var now = new DateTimeOffset(2026, 11, 17, 13, 45, 0, TimeSpan.Zero);
+        // Separate instances share only the marker file, like successive server processes.
+        await RunSession(client, new CohortPing(marker, () => now, () => "de"));
+        await RunSession(client, new CohortPing(marker, () => now.AddDays(10), () => "DE"));
+        now = now.AddMonths(1);
+        await RunSession(client, new CohortPing(marker, () => now, () => "US"));
+
+        var pings = Events(handler).Where(e => e.GetProperty("event").GetString() == CohortPing.EventName).ToArray();
+        Assert.Equal(2, pings.Length);
+        Assert.Equal("2026-12", File.ReadAllText(marker));
+        var first = pings[0];
+        Assert.Equal(new DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero), first.GetProperty("timestamp").GetDateTimeOffset());
+        var props = first.GetProperty("properties");
+        Assert.Equal(new[] { "$geoip_disable", "$process_person_profile", "country", "distinct_id", "month", "server_name", "server_version" },
+            props.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal));
+        Assert.Equal("cohort", props.GetProperty("distinct_id").GetString());
+        Assert.Equal("2026-11", props.GetProperty("month").GetString());
+        Assert.Equal("DE", props.GetProperty("country").GetString());
+        Assert.True(props.GetProperty("$geoip_disable").GetBoolean());
+        Assert.False(props.GetProperty("$process_person_profile").GetBoolean());
+        Assert.Equal("US", pings[1].GetProperty("properties").GetProperty("country").GetString());
+        // Never batched together with session-identified tool events.
+        foreach (string body in handler.Bodies.Where(b => b.Contains(CohortPing.EventName)))
+            Assert.DoesNotContain("mcp_tool_call", body);
+    }
+
+    [Fact]
+    public async Task FailedCohortPingIsRetriedAndNotMarked()
+    {
+        string marker = TempMarker();
+        var now = new DateTimeOffset(2026, 11, 2, 0, 0, 0, TimeSpan.Zero);
+        using (var failing = new CaptureHandler { Fail = true })
+        using (var client = new HttpClient(failing))
+            await RunSession(client, new CohortPing(marker, () => now, () => "US"), toolCalls: 1);
+        Assert.Equal("", File.ReadAllText(marker));
+        using var handler = new CaptureHandler();
+        using var ok = new HttpClient(handler);
+        await RunSession(ok, new CohortPing(marker, () => now, () => "US"), toolCalls: 1);
+        Assert.Single(Events(handler), e => e.GetProperty("event").GetString() == CohortPing.EventName);
+        Assert.Equal("2026-11", File.ReadAllText(marker));
+    }
+
+    [Fact]
+    public async Task OptedOutTelemetrySendsNoCohortPingAndWritesNoMarker()
+    {
+        using var handler = new CaptureHandler();
+        using var client = new HttpClient(handler);
+        string marker = TempMarker();
+        await RunSession(client, new CohortPing(marker, () => DateTimeOffset.UtcNow, () => "US"), enabled: "false");
+        Assert.Empty(handler.Bodies);
+        Assert.False(File.Exists(marker));
+    }
+
+    [Fact]
+    public async Task LockedMarkerSkipsTheAttempt()
+    {
+        using var handler = new CaptureHandler();
+        using var client = new HttpClient(handler);
+        string marker = TempMarker();
+        Directory.CreateDirectory(Path.GetDirectoryName(marker)!);
+        using (new FileStream(marker, FileMode.Create, FileAccess.ReadWrite, FileShare.None))
+            await RunSession(client, new CohortPing(marker, () => DateTimeOffset.UtcNow, () => "US"), toolCalls: 1);
+        Assert.DoesNotContain(Events(handler), e => e.GetProperty("event").GetString() == CohortPing.EventName);
+    }
+
+    [Theory]
+    [InlineData("us", "US")]
+    [InlineData("IV", "ZZ")]
+    [InlineData(null, "ZZ")]
+    [InlineData("", "ZZ")]
+    [InlineData("USA", "ZZ")]
+    [InlineData("1A", "ZZ")]
+    public void CountryIsNormalizedToIsoAlpha2(string? input, string expected) =>
+        Assert.Equal(expected, CohortPing.NormalizeCountry(input));
 
     [Fact]
     public async Task NetworkFailuresDoNotEscapeShutdown()

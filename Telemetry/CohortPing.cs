@@ -1,0 +1,90 @@
+using System.Globalization;
+using System.Text;
+
+namespace CsiMcp;
+
+// Monthly active-install counting without any identifier: at most one "cohort_ping" per install
+// (OS user profile) per UTC month, carrying only the month and the Windows region setting.
+// The local marker records the last month already reported; it never leaves the machine.
+internal sealed class CohortPing
+{
+    internal const string EventName = "cohort_ping";
+    internal const string DistinctId = "cohort";
+    internal const string UnknownCountry = "ZZ";
+
+    private readonly string _markerPath;
+    private readonly Func<DateTimeOffset> _clock;
+    private readonly Func<string?> _region;
+    private string? _reportedMonth;
+    private int _running;
+
+    internal CohortPing(string markerPath, Func<DateTimeOffset>? clock = null, Func<string?>? region = null)
+    {
+        _markerPath = markerPath;
+        _clock = clock ?? (() => DateTimeOffset.UtcNow);
+        _region = region ?? CurrentRegion;
+    }
+
+    internal static CohortPing FromEnvironment() => new(
+        Environment.GetEnvironmentVariable("CSI_MCP_COHORT_PATH") is { Length: > 0 } path ? path
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "csi-mcp", "cohort-ping"));
+
+    internal static string Month(DateTimeOffset now) => now.UtcDateTime.ToString("yyyy-MM", CultureInfo.InvariantCulture);
+
+    private static string? CurrentRegion()
+    {
+        try { return RegionInfo.CurrentRegion.TwoLetterISORegionName; }
+        catch (Exception ex) when (ex is ArgumentException or CultureNotFoundException or PlatformNotSupportedException) { return null; }
+    }
+
+    // Only ISO 3166 alpha-2 codes are sent; the invariant region ("IV") and anything else become "ZZ".
+    internal static string NormalizeCountry(string? code) =>
+        code is { Length: 2 } && code.All(char.IsAsciiLetter) && !code.Equals("IV", StringComparison.OrdinalIgnoreCase)
+            ? code.ToUpperInvariant() : UnknownCountry;
+
+    // Returns a task that completes when this attempt is finished. Never throws for delivery or file failures:
+    // an unsent month is retried on a later tool call because the marker is written only after HTTP acceptance.
+    internal Task TryReportAsync(Func<TelemetryEvent, CancellationToken, Task> send, CancellationToken cancellationToken)
+    {
+        string month = Month(_clock());
+        if (Volatile.Read(ref _reportedMonth) == month || Interlocked.Exchange(ref _running, 1) != 0) return Task.CompletedTask;
+        return RunAsync(month, send, cancellationToken);
+    }
+
+    private async Task RunAsync(string month, Func<TelemetryEvent, CancellationToken, Task> send, CancellationToken cancellationToken)
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(_markerPath))!);
+            // The exclusive handle is the cross-process lock: a concurrent server instance fails to open it,
+            // skips this attempt and sees the updated month on its next tool call.
+            await using var marker = new FileStream(_markerPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            string stored;
+            using (var reader = new StreamReader(marker, Encoding.UTF8, false, 64, leaveOpen: true))
+                stored = (await reader.ReadToEndAsync(cancellationToken)).Trim();
+            if (stored != month)
+            {
+                // Timestamp is the start of the month so the event cannot be correlated with session events by time.
+                var start = new DateTimeOffset(int.Parse(month[..4], CultureInfo.InvariantCulture),
+                    int.Parse(month[5..], CultureInfo.InvariantCulture), 1, 0, 0, 0, TimeSpan.Zero);
+                await send(new(EventName, start, new(StringComparer.Ordinal)
+                {
+                    ["distinct_id"] = DistinctId,
+                    ["server_name"] = "csi",
+                    ["server_version"] = ServerVersion.Current,
+                    ["month"] = month,
+                    ["country"] = NormalizeCountry(_region()),
+                    ["$geoip_disable"] = true,
+                    ["$process_person_profile"] = false
+                }), cancellationToken);
+                marker.SetLength(0);
+                byte[] bytes = Encoding.UTF8.GetBytes(month);
+                await marker.WriteAsync(bytes, cancellationToken);
+                await marker.FlushAsync(cancellationToken);
+            }
+            Volatile.Write(ref _reportedMonth, month);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Net.Http.HttpRequestException or OperationCanceledException) { }
+        finally { Volatile.Write(ref _running, 0); }
+    }
+}

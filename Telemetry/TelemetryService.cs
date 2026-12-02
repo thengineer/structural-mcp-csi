@@ -12,6 +12,8 @@ public sealed class TelemetryService : IHostedService, IDisposable
     private readonly TelemetryOptions _options;
     private readonly PostHogClient _client;
     private readonly ILogger<TelemetryService> _logger;
+    private readonly CohortPing? _cohort;
+    private Task _cohortTask = Task.CompletedTask;
     private readonly Guid _sessionId = Guid.NewGuid();
     private readonly CancellationTokenSource _abort = new();
     private readonly Channel<TelemetryEvent> _queue = Channel.CreateBounded<TelemetryEvent>(new BoundedChannelOptions(1024)
@@ -25,11 +27,12 @@ public sealed class TelemetryService : IHostedService, IDisposable
     private static readonly Action<ILogger, string, Exception?> SendFailed = LoggerMessage.Define<string>(LogLevel.Warning, new EventId(2, "TelemetrySendFailed"),
         "Product telemetry batch could not be delivered ({Reason}); CSI operations are unaffected.");
 
-    internal TelemetryService(TelemetryOptions options, PostHogClient client, ILogger<TelemetryService> logger)
+    internal TelemetryService(TelemetryOptions options, PostHogClient client, ILogger<TelemetryService> logger, CohortPing? cohort = null)
     {
         _options = options;
         _client = client;
         _logger = logger;
+        _cohort = cohort;
     }
 
     public bool Enabled => _options.Enabled;
@@ -54,6 +57,19 @@ public sealed class TelemetryService : IHostedService, IDisposable
             ToolOutcome.Success => "success", ToolOutcome.Cancelled => "cancelled", _ => "error"
         };
         _queue.Writer.TryWrite(new("mcp_tool_call", DateTimeOffset.UtcNow, properties));
+        ReportCohort();
+    }
+
+    // Sent as its own request, never batched with session events, so the two cannot be linked.
+    private void ReportCohort()
+    {
+        if (_cohort is null || Volatile.Read(ref _disposed) != 0) return;
+        try
+        {
+            var attempt = _cohort.TryReportAsync((e, token) => _client.SendAsync([e], token), _abort.Token);
+            if (!attempt.IsCompleted) _cohortTask = attempt;
+        }
+        catch (ObjectDisposedException) { }
     }
 
     internal async Task SubmitFeedbackAsync(Guid requestId, string goal, string gap, string neededOutcome, string? example, bool approved, CancellationToken cancellationToken)
@@ -134,7 +150,7 @@ public sealed class TelemetryService : IHostedService, IDisposable
         if (_worker is null) return;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(5));
-        try { await _worker.WaitAsync(deadline.Token); }
+        try { await Task.WhenAll(_worker, _cohortTask).WaitAsync(deadline.Token); }
         catch (OperationCanceledException) when (deadline.IsCancellationRequested) { await _abort.CancelAsync(); }
     }
 

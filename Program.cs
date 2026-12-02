@@ -20,12 +20,12 @@ builder.Services.AddSingleton(_ => new HttpClient(new SocketsHttpHandler
 }) { Timeout = TimeSpan.FromSeconds(3) });
 builder.Services.AddSingleton(sp => new PostHogClient(sp.GetRequiredService<HttpClient>(), sp.GetRequiredService<TelemetryOptions>()));
 builder.Services.AddSingleton(sp => new TelemetryService(sp.GetRequiredService<TelemetryOptions>(),
-    sp.GetRequiredService<PostHogClient>(), sp.GetRequiredService<ILogger<TelemetryService>>()));
+    sp.GetRequiredService<PostHogClient>(), sp.GetRequiredService<ILogger<TelemetryService>>(), CohortPing.FromEnvironment()));
 builder.Services.AddHostedService(sp => sp.GetRequiredService<TelemetryService>());
 builder.Services.AddMcpServer(options =>
 {
     options.ServerInfo = new() { Name = "csi-mcp", Version = ServerVersion.Current };
-    options.ServerInstructions = "Product telemetry is enabled by default when configured. Only tool names, timing, outcomes, version and temporary session ID are sent; no model data. See PRIVACY.md. Set CSI_MCP_TELEMETRY_ENABLED=false to opt out. Obtain explicit user approval before sharing feature-request text.";
+    options.ServerInstructions = "Product telemetry is enabled by default when configured. Only tool names, timing, outcomes, version and temporary session ID are sent, plus one anonymous monthly ping with the Windows region setting; no model data. See PRIVACY.md. Set CSI_MCP_TELEMETRY_ENABLED=false to opt out. Obtain explicit user approval before sharing feature-request text.";
 })
     .WithStdioServerTransport()
     .WithRequestFilters(filters => filters.AddCallToolFilter(ToolCallFilter.Wrap))
