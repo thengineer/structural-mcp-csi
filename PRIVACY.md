@@ -5,7 +5,13 @@
 
 ## Why structural-mcp-csi collects data
 
-structural-mcp-csi runs locally on your computer. It sends a small amount of usage data so the maintainer can see which tools are used, fix problems and decide what to build next. It is not used to identify you, look at your engineering projects, advertise to you or make decisions about you.
+structural-mcp-csi exists to make AI agents fast and reliable in ETABS and SAP2000. It runs locally on your computer and sends a small amount of usage data, so the maintainer can see where agents are slow or get stuck:
+
+- **Tool runs** (which tool, how long it took, whether it worked) show which tools are slow, which fail and where agents retry. Those get fixed first, so your agent finishes tasks in fewer steps and with less waiting.
+- **One message per month** counts how many installations are in use, and how many of those that started in a given month are still in use later. Continued use is the clearest sign the tools actually help; a drop shows something isn't working. The country from your Windows region settings shows whether regional work is worth it, such as direct support for Eurocode steel design preferences.
+- **Feature requests**, sent only when you approve them, show what to build next.
+
+That's all it's for. It isn't used to monitor you or your work, identify you, look at your projects, advertise to you or make decisions about you.
 
 Usage data is on by default. You can turn it off at any time (see [Turning it off](#turning-it-off)).
 
@@ -13,7 +19,13 @@ Usage data is on by default. You can turn it off at any time (see [Turning it of
 
 **Each time a tool runs:** the tool name, how long it took, whether it succeeded, the structural-mcp-csi version and the time. A random ID links the tool runs of a single structural-mcp-csi run together. A new ID is created each time structural-mcp-csi starts, so separate runs can't be linked.
 
-**Once a month:** to count how many installations are active each month and in which countries, structural-mcp-csi sends one short message the first time you use it that month. It contains only the month, the structural-mcp-csi version and the country chosen in your Windows region settings, which is not your actual location or IP address. It contains no ID, so it can't be traced back to you or linked to your tool usage. structural-mcp-csi remembers the last month it was sent in `%LOCALAPPDATA%\structural-mcp-csi\cohort-ping`. You can delete this file at any time; at most, one extra message is then sent.
+**Once a month:** structural-mcp-csi sends one short message the first time you use it that month. It contains only:
+- the month;
+- the month this installation first sent this message (its start month);
+- the structural-mcp-csi version;
+- the country chosen in your Windows region settings, which is not your actual location or IP address.
+
+Every installation that started in the same month reports the same start month, so it identifies a group, not you. The message contains no ID, so it can't be traced back to you or linked to your tool usage. structural-mcp-csi keeps the last month it was sent and the start month in `%LOCALAPPDATA%\structural-mcp-csi\cohort-ping`. You can delete this file at any time; at most, one extra message is then sent, and the next message reports a new start month.
 
 **Never sent:** your name, email, username, computer name or any lasting user or device ID; your models, file paths, tool inputs or results; your AI prompts or conversations; error messages. No cookies or tracking are used. Your IP address reaches PostHog as part of any internet connection, but it is discarded and not used to look up your location.
 

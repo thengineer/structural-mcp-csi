@@ -4,8 +4,10 @@ using System.Text;
 namespace CsiMcp;
 
 // Monthly active-install counting without any identifier: at most one "cohort_ping" per install
-// (OS user profile) per UTC month, carrying only the month and the Windows region setting.
-// The local marker records the last month already reported; it never leaves the machine.
+// (OS user profile) per UTC month, carrying the month, the install's cohort (the month it first
+// reported) and the Windows region setting. Comparing a cohort's count across months gives retention;
+// the cohort is shared by every install that started that month, so it identifies no one.
+// The local marker holds the last month reported and the cohort, one per line; it never leaves the machine.
 internal sealed class CohortPing
 {
     internal const string EventName = "cohort_ping";
@@ -28,6 +30,9 @@ internal sealed class CohortPing
     internal static CohortPing FromEnvironment() => new(
         Environment.GetEnvironmentVariable("STRUCTURAL_MCP_CSI_COHORT_PATH") is { Length: > 0 } path ? path
             : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "structural-mcp-csi", "cohort-ping"));
+
+    private static bool IsMonth(string value) =>
+        DateTime.TryParseExact(value, "yyyy-MM", CultureInfo.InvariantCulture, DateTimeStyles.None, out _);
 
     internal static string Month(DateTimeOffset now) => now.UtcDateTime.ToString("yyyy-MM", CultureInfo.InvariantCulture);
 
@@ -59,10 +64,13 @@ internal sealed class CohortPing
             // The exclusive handle is the cross-process lock: a concurrent server instance fails to open it,
             // skips this attempt and sees the updated month on its next tool call.
             await using var marker = new FileStream(_markerPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-            string stored;
+            string[] stored;
             using (var reader = new StreamReader(marker, Encoding.UTF8, false, 64, leaveOpen: true))
-                stored = (await reader.ReadToEndAsync(cancellationToken)).Trim();
-            if (stored != month)
+                stored = (await reader.ReadToEndAsync(cancellationToken)).Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+            string? reported = stored.Length > 0 && IsMonth(stored[0]) ? stored[0] : null;
+            // Markers written before cohorts existed hold only a month: the closest known start.
+            string cohort = stored.Length > 1 && IsMonth(stored[1]) ? stored[1] : reported ?? month;
+            if (reported != month)
             {
                 // Timestamp is the start of the month so the event cannot be correlated with session events by time.
                 var start = new DateTimeOffset(int.Parse(month[..4], CultureInfo.InvariantCulture),
@@ -73,12 +81,13 @@ internal sealed class CohortPing
                     ["server_name"] = "csi",
                     ["server_version"] = ServerVersion.Current,
                     ["month"] = month,
+                    ["cohort"] = cohort,
                     ["country"] = NormalizeCountry(_region()),
                     ["$geoip_disable"] = true,
                     ["$process_person_profile"] = false
                 }), cancellationToken);
                 marker.SetLength(0);
-                byte[] bytes = Encoding.UTF8.GetBytes(month);
+                byte[] bytes = Encoding.UTF8.GetBytes($"{month}\n{cohort}");
                 await marker.WriteAsync(bytes, cancellationToken);
                 await marker.FlushAsync(cancellationToken);
             }
