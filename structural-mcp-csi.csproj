@@ -31,7 +31,7 @@
     <!-- Compile-time only: CSI's assembly is loaded from the user's installation at runtime (Csi/CsiApi.cs). -->
     <Reference Include="CSiAPIv1" HintPath="$(CsiApiPath)" Private="false" />
     <PackageReference Include="ModelContextProtocol" Version="1.4.0" />
-    <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.7" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" Version="11.0.0" />
     <PackageReference Include="CsvHelper" Version="33.1.0" />
   </ItemGroup>
 </Project>
