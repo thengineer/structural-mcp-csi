@@ -3,8 +3,8 @@
   "name": "structural-mcp-csi",
   "display_name": "Structural MCP for CSI ETABS & SAP2000",
   "version": "0.0.0",
-  "description": "Unofficial MCP server for CSI ETABS and SAP2000. Not affiliated with Computers and Structures, Inc.",
-  "long_description": "Lets your AI assistant work with structural models in your own licensed ETABS or SAP2000, through CSI's official API on your computer: create, open and inspect models, add geometry, read and edit database tables, set stories and design settings, run analysis and design, and read results.\n\nRequires 64-bit Windows and a licensed ETABS or SAP2000 installation. Models stay on your computer. Anonymous usage data (tool names, timings, outcomes, version) can be turned off in the settings.\n\nIndependent project: not affiliated with, endorsed by or supported by Computers and Structures, Inc. ETABS, SAP2000 and CSI are trademarks of their respective owners.",
+  "description": "Unofficial MCP server that lets AI safely build, edit, analyse and design ETABS and SAP2000 models",
+  "long_description": "Turn your AI assistant into a hands-on ETABS and SAP2000 operator. It builds and edits models, reaches every database table (loads, assignments, design preferences, results), runs analysis and design, and hands you the numbers, all through CSI's official API on your own computer.\n\nSafe by default: read-only modes, no accidental version upgrades, and every edit is read back and verified. It works in its own CSI window, never the one you're working in.\n\nRequires a licensed ETABS or SAP2000. Anonymous usage data can be turned off in the settings.\n\nIndependent project: not affiliated with, endorsed by or supported by Computers and Structures, Inc. ETABS, SAP2000 and CSI are trademarks of their respective owners.",
   "author": {
     "name": "thengineer",
     "url": "https://github.com/thengineer"
@@ -29,11 +29,23 @@
   },
   "tools": [],
   "tools_generated": false,
-  "keywords": ["etabs", "sap2000", "csi", "structural engineering", "structural analysis", "building design", "finite element"],
+  "keywords": [
+    "etabs",
+    "sap2000",
+    "csi",
+    "structural engineering",
+    "structural analysis",
+    "building design",
+    "finite element"
+  ],
   "license": "GPL-3.0-only",
-  "privacy_policies": ["https://github.com/thengineer/structural-mcp-csi/blob/main/PRIVACY.md"],
+  "privacy_policies": [
+    "https://github.com/thengineer/structural-mcp-csi/blob/main/PRIVACY.md"
+  ],
   "compatibility": {
-    "platforms": ["win32"]
+    "platforms": [
+      "win32"
+    ]
   },
   "user_config": {
     "usage_data": {

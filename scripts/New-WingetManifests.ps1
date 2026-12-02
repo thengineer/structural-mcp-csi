@@ -83,12 +83,14 @@ PackageName: Structural MCP for CSI ETABS & SAP2000
 PackageUrl: $repo
 License: GPL-3.0-only
 LicenseUrl: $repo/blob/main/LICENSE
-ShortDescription: Unofficial MCP server that lets AI assistants work with CSI ETABS and SAP2000 models.
+ShortDescription: Unofficial MCP server that lets AI safely build, edit, analyse and design ETABS and SAP2000 models
 Description: |-
-  An MCP server for AI assistants such as Claude, Codex and Copilot. Through CSI's official API on your
-  computer it creates, opens and inspects ETABS and SAP2000 models, adds geometry, reads and edits
-  database tables, runs analysis and design, and reads results. Requires a licensed ETABS or SAP2000
-  installation. Not affiliated with, endorsed by or supported by Computers and Structures, Inc.
+  Turn Claude, Codex, Copilot or any other MCP client into a hands-on ETABS and SAP2000 operator. It builds
+  and edits models, reaches every database table (loads, assignments, design preferences, results), runs
+  analysis and design, and hands you the numbers, all through CSI's official API on your own computer.
+  Safe by default: read-only modes, no accidental version upgrades, and every edit is read back and verified.
+  Requires a licensed ETABS or SAP2000. Not affiliated with, endorsed by or supported by Computers and
+  Structures, Inc.
 Moniker: structural-mcp-csi
 Tags:
 - ai

@@ -1,6 +1,6 @@
 {
   "name": "structural-mcp-csi",
-  "description": "Plugins for working with CSI ETABS and SAP2000 models from Claude Code.",
+  "description": "Claude Code plugins for structural engineering in CSI ETABS and SAP2000.",
   "owner": {
     "name": "thengineer",
     "url": "https://github.com/thengineer"
@@ -9,7 +9,7 @@
     {
       "name": "structural-mcp-csi",
       "source": "./plugins/structural-mcp-csi",
-      "description": "Work with CSI ETABS and SAP2000 models through their official API: MCP server plus a skill for structural workflows. Unofficial; Windows only."
+      "description": "Let Claude safely build, edit, analyse and design your ETABS and SAP2000 models, with a skill that tells it when to step in. Unofficial; Windows only."
     }
   ]
 }

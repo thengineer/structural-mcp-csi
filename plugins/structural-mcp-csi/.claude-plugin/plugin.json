@@ -2,7 +2,7 @@
   "name": "structural-mcp-csi",
   "displayName": "Structural MCP for CSI ETABS & SAP2000",
   "version": "0.3.0",
-  "description": "Lets Claude open, inspect, edit, analyse and design ETABS and SAP2000 models through CSI's official API on your computer. Unofficial; not affiliated with Computers and Structures, Inc. Requires Windows and a licensed ETABS or SAP2000.",
+  "description": "Let Claude safely build, edit, analyse and design your ETABS and SAP2000 models, with a skill that tells it when to step in. Unofficial; Windows only.",
   "author": {
     "name": "thengineer",
     "url": "https://github.com/thengineer"
