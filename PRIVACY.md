@@ -49,7 +49,7 @@ This stops all usage data, the monthly message and feature requests. structural-
 
 ## Where data goes and how long it's kept
 
-Data is sent encrypted to [PostHog Cloud EU](https://posthog.com/eu), which stores it for the maintainer. It is deleted after 12 months, following [PostHog's retention schedule](https://posthog.com/docs/data/events-retention). Anonymous totals (for example, monthly installation counts) may be kept longer. The maintainer accesses the data from the United States; such transfers are covered by PostHog's data processing terms. See [PostHog's privacy information](https://posthog.com/privacy).
+Data is sent encrypted (HTTPS) to [PostHog Cloud EU](https://posthog.com/eu) at `eu.i.posthog.com`, which stores it for the maintainer. Blocking that address in a firewall also stops all usage data. It is deleted after 12 months, following [PostHog's retention schedule](https://posthog.com/docs/data/events-retention). Anonymous totals (for example, monthly installation counts) may be kept longer. The maintainer accesses the data from the United States; such transfers are covered by PostHog's data processing terms. See [PostHog's privacy information](https://posthog.com/privacy).
 
 ## Your rights
 
