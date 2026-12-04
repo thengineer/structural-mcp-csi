@@ -79,7 +79,7 @@ Releases are built by GitHub Actions (`.github/workflows/release.yml`), not loca
 
 One-time setup on GitHub:
 
-- Add the repository secret `POSTHOG_PROJECT_KEY` with the `phc_` project ingestion key. The workflow writes it to `telemetry.local.json` in the package, and the release fails without it.
+- Add the repository secret `POSTHOG_PROJECT_KEY` with the `phc_` project ingestion key. The workflow writes it to `telemetry.local.json` in the package, and the release fails without it. `download-stats.yml` also uses it to send each release asset's download count to PostHog once a day (events `release_asset_downloads` and `release_downloads_total`), so it must be a repository secret, not only a `release` environment secret.
 - The workflow runs in the `release` environment, which GitHub creates on the first run. To approve each release by hand, add yourself as a required reviewer under Settings > Environments > release.
 
 Publish a version with `scripts/release.ps1` on a machine with ETABS and SAP2000 installed. GitHub's runners have no CSI licence, so the integration tests can only run locally. Close your own CSI windows first, then:

@@ -1,0 +1,71 @@
+name: Download stats
+
+# Once a day, send the cumulative download count of every release asset to PostHog,
+# because GitHub keeps only the current total and no history.
+# Each run is a full snapshot: chart max(download_count) per day, and take
+# day-over-day differences for new downloads. A missed run loses nothing.
+on:
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      POSTHOG_HOST: https://eu.i.posthog.com
+    steps:
+      - name: Collect release asset downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" > releases.json
+          jq -s --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
+            def event($name; $props):
+              { event: $name, distinct_id: "github-release-stats", timestamp: $now,
+                properties: ($props + { "$process_person_profile": false }) };
+            def kind:
+              if endswith(".sha256") then "sha256"
+              elif . == "structural-mcp-csi.mcpb" then "mcpb-latest"
+              elif endswith(".mcpb") then "mcpb"
+              elif endswith(".zip") then "zip"
+              else "other" end;
+            [ add[] | select(.draft | not) | . as $r | .assets[]
+              | event("release_asset_downloads"; {
+                  tag: $r.tag_name,
+                  version: ($r.tag_name | ltrimstr("v")),
+                  prerelease: $r.prerelease,
+                  published_at: $r.published_at,
+                  asset: .name,
+                  asset_kind: (.name | kind),
+                  download_count: .download_count }) ]
+            | . + [ event("release_downloads_total"; {
+                download_count: (map(select(.properties.asset_kind != "sha256") | .properties.download_count) | add // 0) }) ]
+          ' releases.json > events.json
+          {
+            echo '| Release | Asset | Downloads |'
+            echo '|---|---|---:|'
+            jq -r '.[] | select(.event == "release_asset_downloads") | .properties
+              | "| \(.tag) | \(.asset) | \(.download_count) |"' events.json
+            jq -r '.[] | select(.event == "release_downloads_total")
+              | "| **Total** (excl. .sha256) | | **\(.properties.download_count)** |"' events.json
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Send to PostHog
+        env:
+          POSTHOG_PROJECT_KEY: ${{ secrets.POSTHOG_PROJECT_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${POSTHOG_PROJECT_KEY:-}" =~ ^phc_[A-Za-z0-9_]+$ ]]; then
+            echo '::error::Secret POSTHOG_PROJECT_KEY is missing or not a phc_ project key.'
+            exit 1
+          fi
+          jq -n --arg key "$POSTHOG_PROJECT_KEY" --slurpfile batch events.json '{ api_key: $key, batch: $batch[0] }' |
+            curl --fail --silent --show-error --header 'Content-Type: application/json' \
+              --data-binary @- "${POSTHOG_HOST}/batch/"
+          echo "Sent $(jq length events.json) events."
