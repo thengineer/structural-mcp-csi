@@ -37,14 +37,20 @@ public sealed class TelemetryService : IHostedService, IDisposable
 
     public bool Enabled => _options.Enabled;
 
-    private Dictionary<string, object> CommonProperties() => new(StringComparer.Ordinal)
+    private Dictionary<string, object> CommonProperties()
     {
-        ["server_name"] = "csi",
-        ["server_version"] = ServerVersion.Current,
-        ["distinct_id"] = _sessionId.ToString(),
-        ["$geoip_disable"] = true,
-        ["$process_person_profile"] = false
-    };
+        var properties = new Dictionary<string, object>(StringComparer.Ordinal)
+        {
+            ["server_name"] = "csi",
+            ["server_version"] = ServerVersion.Current,
+            ["distinct_id"] = _sessionId.ToString(),
+            ["$geoip_disable"] = true,
+            ["$process_person_profile"] = false
+        };
+        // Only a value the user opted in with, already validated; distinct_id stays the per-run ID.
+        if (_options.Tag is { } tag) properties["tag"] = tag;
+        return properties;
+    }
 
     internal void RecordToolCall(string toolName, double durationMs, ToolOutcome outcome, string? errorCode = null, int? csiReturnCode = null)
     {
@@ -72,7 +78,7 @@ public sealed class TelemetryService : IHostedService, IDisposable
         if (_cohort is null || Volatile.Read(ref _disposed) != 0) return;
         try
         {
-            var attempt = _cohort.TryReportAsync((e, token) => _client.SendAsync([e], token), _abort.Token);
+            var attempt = _cohort.TryReportAsync((e, token) => _client.SendAsync([e], token), _abort.Token, tagged: _options.Tag is not null);
             if (!attempt.IsCompleted) _cohortTask = attempt;
         }
         catch (ObjectDisposedException) { }
