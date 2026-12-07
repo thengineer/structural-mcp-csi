@@ -1,22 +1,72 @@
+using System.ComponentModel.DataAnnotations;
 using System.Runtime.CompilerServices;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using CSiAPIv1;
 using ModelContextProtocol;
 
 namespace CsiMcp;
 
-// The same records drive JSON binding, the published tool schema and the native API call.
-[JsonPolymorphic(TypeDiscriminatorPropertyName = "type")]
-[JsonDerivedType(typeof(BlankTemplate), "blank")]
-[JsonDerivedType(typeof(BeamTemplate), "beam")]
-[JsonDerivedType(typeof(Frame2DTemplate), "frame2D")]
-[JsonDerivedType(typeof(Frame3DTemplate), "frame3D")]
-[JsonDerivedType(typeof(WallTemplate), "wall")]
-[JsonDerivedType(typeof(SolidBlockTemplate), "solidBlock")]
-[JsonDerivedType(typeof(GridOnlyTemplate), "gridOnly")]
-[JsonDerivedType(typeof(SteelDeckTemplate), "steelDeck")]
+// The tool schema only names the template type; the fields stay loose to keep the tool list small.
+// From checks them against these records with precise messages, since clients no longer validate them.
+public sealed record TemplateArguments
+{
+    [Required, AllowedValues("blank", "beam", "frame2D", "frame3D", "wall", "solidBlock", "gridOnly", "steelDeck")]
+    public string Type { get; init; } = "";
+
+    [JsonExtensionData] public Dictionary<string, JsonElement> Fields { get; init; } = [];
+}
+
 public abstract record ModelTemplate
 {
+    internal static readonly IReadOnlyDictionary<string, Type> Types = new Dictionary<string, Type>(StringComparer.OrdinalIgnoreCase)
+    {
+        ["blank"] = typeof(BlankTemplate), ["beam"] = typeof(BeamTemplate), ["frame2D"] = typeof(Frame2DTemplate),
+        ["frame3D"] = typeof(Frame3DTemplate), ["wall"] = typeof(WallTemplate), ["solidBlock"] = typeof(SolidBlockTemplate),
+        ["gridOnly"] = typeof(GridOnlyTemplate), ["steelDeck"] = typeof(SteelDeckTemplate),
+    };
+
+    private static readonly JsonSerializerOptions JsonOptions = new(McpJsonUtilities.DefaultOptions)
+    {
+        RespectRequiredConstructorParameters = true,
+        RespectNullableAnnotations = true,
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
+    };
+
+    internal static ModelTemplate From(TemplateArguments? arguments)
+    {
+        if (arguments is null || string.IsNullOrWhiteSpace(arguments.Type))
+            throw new McpException($"template needs type: {string.Join(", ", Types.Keys)}.");
+        string name = Types.Keys.FirstOrDefault(k => k.Equals(arguments.Type, StringComparison.OrdinalIgnoreCase)) ??
+            throw new McpException($"Unknown template type '{arguments.Type}'. Use {string.Join(", ", Types.Keys)}.");
+        var info = JsonOptions.GetTypeInfo(Types[name]);
+        var fields = new JsonObject();
+        foreach (var (key, value) in arguments.Fields)
+        {
+            var property = info.Properties.FirstOrDefault(p => p.Name.Equals(key, StringComparison.OrdinalIgnoreCase)) ??
+                throw new McpException(info.Properties.Count == 0 ? $"{name} takes no fields; got '{key}'." :
+                    $"{name}: unknown field '{key}'. Fields: {string.Join(", ", info.Properties.Select(p => p.Name))}.");
+            try
+            {
+                if (value.ValueKind == JsonValueKind.Null || value.Deserialize(property.PropertyType, JsonOptions) is null)
+                    throw new JsonException();
+            }
+            catch (JsonException) { throw new McpException($"{name}.{property.Name} must be {Expected(property.PropertyType)}."); }
+            fields[property.Name] = JsonNode.Parse(value.GetRawText());
+        }
+        var required = Types[name].GetConstructors().SelectMany(c => c.GetParameters()).Where(p => !p.HasDefaultValue)
+            .Select(p => p.Name!).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var missing = info.Properties.Where(p => (p.IsRequired || required.Contains(p.Name)) && !fields.ContainsKey(p.Name))
+            .Select(p => p.Name).ToArray();
+        if (missing.Length > 0) throw new McpException($"{name} needs {string.Join(", ", missing)}.");
+        return (ModelTemplate)fields.Deserialize(info)!;
+    }
+
+    private static string Expected(Type type) =>
+        type == typeof(int) ? "an integer" : type == typeof(double) ? "a number" : type == typeof(bool) ? "true or false" :
+        type.IsEnum ? string.Join(" | ", Enum.GetNames(type)) : "a string";
+
     internal void CheckProduct(string product)
     {
         if (this is BlankTemplate) return;

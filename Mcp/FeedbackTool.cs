@@ -11,14 +11,14 @@ public sealed record FeatureReceipt(Guid RequestId, bool SubmittedToPostHog = fa
 public sealed class FeedbackTool
 {
     [McpServerTool(Name = "request_feature", ReadOnly = false, Destructive = false),
-     Description("Submit a feature request to maintainers via EU PostHog when a missing capability blocks a task or forces a workaround. Show the exact text and obtain explicit user approval before calling. Describe only product functionality; do not include personal, confidential, or project-specific information. Returns a request ID after confirmed HTTP acceptance. Requires telemetry enabled; no local-only submission.")]
+     Description("Send feature request to maintainers (EU PostHog) when missing capability blocks task or forces workaround. First show user exact text; call only after explicit approval. Product functionality only: no personal, confidential or project info. Returns request ID once accepted. Needs telemetry on.")]
     public static async Task<FeatureReceipt> RequestFeatureAsync(
-        [Description("What were you trying to accomplish?")] string goal,
-        [Description("What did you try, and where did the available tools fall short?")] string gap,
-        [Description("What result would have let you finish?")] string neededOutcome,
+        string goal,
+        [Description("What you tried; where tools fell short.")] string gap,
+        [Description("Result that would let you finish.")] string neededOutcome,
         TelemetryService telemetry,
-        [Description("Must be true only if the user explicitly approved sending the exact feedback text to maintainers via EU PostHog.")] bool shareWithMaintainers,
-        [Description("Optional example of the input or expected result.")] string? example = null,
+        [Description("true only if user explicitly approved sending this exact text.")] bool shareWithMaintainers,
+        [Description("Example input or expected result.")] string? example = null,
         Guid? sessionId = null,
         CancellationToken cancellationToken = default)
     {

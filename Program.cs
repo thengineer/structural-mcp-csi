@@ -4,8 +4,6 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol;
 using System.Net.Http;
-using System.Text.Json;
-using System.Text.Json.Serialization;
 
 // CSI's API assembly is not shipped; load it from the user's installation before any tool type is reflected.
 CsiApi.Register();
@@ -32,14 +30,7 @@ builder.Services.AddMcpServer(options =>
 })
     .WithStdioServerTransport()
     .WithRequestFilters(filters => filters.AddCallToolFilter(ToolCallFilter.Wrap))
-    // Template fields are product-specific. Reject typos and allow the JSON type tag in any position.
-    .WithTools<NewModelTools>(new JsonSerializerOptions(McpJsonUtilities.DefaultOptions)
-    {
-        AllowOutOfOrderMetadataProperties = true,
-        RespectRequiredConstructorParameters = true,
-        RespectNullableAnnotations = true,
-        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
-    })
+    .WithTools<NewModelTools>()
     .WithTools<ModelTools>()
     .WithTools<DatabaseTools>()
     .WithTools<CatalogEndpoints>()

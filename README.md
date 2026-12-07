@@ -54,47 +54,47 @@ Example prompts:
 
 **Models and sessions**
 
-- `list_installations`: List installed CSI products, installation IDs, product releases and executable versions for opening or creating models.
-- `get_model_version`: Read the CSI product and exact saved-with release directly from a native model header.
-- `new_blank_model`: Create a blank native model in a new ReadWrite session.
-- `new_model_from_template`: Create and save a native model at a new absolute modelPath in an existing directory.
+- `list_installations`: Installed CSI products: installation IDs, releases, executable versions.
+- `get_model_version`: Product + exact saved-with release from native model file header.
+- `new_blank_model`: Blank model at new absolute path -> ReadWrite sessionId.
+- `new_model_from_template`: New model at new absolute path -> ReadWrite sessionId.
 - `open_model`: Open a SAP2000 .sdb, ETABS .edb or SAFE .fdb model.
-- `switch_model`: Open a same-version native model in an existing owned CSI instance, retaining session ID.
-- `model_info`: Inspect the active model, CSI product version, session mode, integrity, present units, lock and analysis case statuses.
-- `set_present_units`: Set CSI API present units (not the GUI unit display).
-- `unlock_model`: Unlock a ReadWrite model for editing.
-- `list_sessions`: List owned model sessions with IDs, paths, products, open modes, and integrity status.
-- `close_model`: Close an owned session.
-- `take_screenshot`: Capture this session's CSI window to the given PNG path.
-- `show_model_for_recovery`: Show the owned CSI application for manual inspection and recovery.
+- `switch_model`: Open same-version native model in owned CSI instance, same sessionId.
+- `model_info`: Active model: product version, mode, integrity, present units, lock, case statuses; ETABS story names.
+- `set_present_units`: Set API present units (not GUI display); pick for precision before table export/edit.
+- `unlock_model`: Unlock ReadWrite model for editing; discards analysis results.
+- `list_sessions`: Owned sessions: IDs, paths, product, mode, integrity.
+- `close_model`: Close owned session.
+- `take_screenshot`: Capture session's CSI window to PNG path.
+- `show_model_for_recovery`: Show owned CSI window for manual inspection/recovery.
 
 **Geometry**
 
-- `add_geometry`: Primary route for creating shared points, frames and areas; prefer this over editing connectivity tables.
-- `set_story_definitions`: ETABS only: replace story layout before adding geometry, with a base elevation and distinct named stories ordered bottom to top, each with a positive height in present units.
+- `add_geometry`: Add shared points/frames/areas from TSV (preferred over connectivity tables).
+- `set_story_definitions`: ETABS: replace stories before adding geometry.
 
 **Database tables and results**
 
-- `search_table_names`: Find matching table keys and display names in the installed product catalog.
-- `get_table_fields`: Get the fields for one exact table key.
-- `read_database`: Export table keys as CSVs.
-- `apply_database`: Apply edited CSVs from a ForEditing export in this session.
-- `list_result_selections`: List the available case, combination, and group names accepted by read_database for this model.
+- `search_table_names`: Find table keys + display names in installation's catalog.
+- `get_table_fields`: Fields of one exact table key.
+- `read_database`: Export tables to CSVs in directory.
+- `apply_database`: Apply edited CSVs from this session's ForEditing export (same directory + tableKeys).
+- `list_result_selections`: Case, combo and group names for read_database.
 
 **Analysis**
 
-- `run_analysis`: Run configured analysis cases; return CSI return code, case statuses, fresh solver .LOG completion and warning/error diagnostics.
-- `refresh_analysis`: Recheck case statuses and the solver log for this session's last run without rerunning the solver.
+- `run_analysis`: Run analysis cases -> return code, case statuses, solver log completion + warnings/errors (check even on success).
+- `refresh_analysis`: Recheck case statuses + solver log of session's last run, no rerun.
 
 **Design**
 
-- `run_design`: Run configured CSI designs in ReadWrite and return each procedure's status.
-- `set_frame_design_procedure`: ETABS only: explicitly assign a design procedure (e.g. SteelFrame rather than CompositeBeam) to exact frame unique names.
-- `set_steel_design_overwrites`: Set and verify named AISC 360-22 steel frame overwrites on exact frame unique names.
+- `run_design`: Run design in ReadWrite -> status per procedure.
+- `set_frame_design_procedure`: ETABS: set design procedure (e.g. SteelFrame vs CompositeBeam) on frames by unique name, verified.
+- `set_steel_design_overwrites`: AISC 360-22 steel overwrites on frames, verified.
 
 **Feedback**
 
-- `request_feature`: Submit a feature request to maintainers via EU PostHog when a missing capability blocks a task or forces a workaround.
+- `request_feature`: Send feature request to maintainers (EU PostHog) when missing capability blocks task or forces workaround.
 <!-- tools:end -->
 
 </details>

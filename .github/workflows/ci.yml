@@ -54,6 +54,9 @@ jobs:
       - name: Check the README tool list matches the server
         run: ./scripts/Update-ReadmeTools.ps1 -App "$env:RUNNER_TEMP/app" -Check
 
+      - name: Check the tool list stays within its context budget
+        run: ./scripts/ci/Test-ToolListSize.ps1 -App "$env:RUNNER_TEMP/app"
+
       - name: Build MCPB bundle (validates the manifest)
         run: ./scripts/ci/New-McpbBundle.ps1 -App "$env:RUNNER_TEMP/app" -Version '0.0.0-ci' -Output "$env:RUNNER_TEMP/structural-mcp-csi.mcpb"
 
