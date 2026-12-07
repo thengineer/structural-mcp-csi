@@ -136,8 +136,14 @@ public sealed class ToolErrorTests : IDisposable
         // Guards the contract: every "code: " written in a server McpException must be a known code.
         var root = new DirectoryInfo(AppContext.BaseDirectory);
         while (!File.Exists(Path.Combine(root.FullName, "structural-mcp-csi.csproj"))) root = root.Parent!;
-        var prefixes = Directory.EnumerateFiles(root.FullName, "*.cs", SearchOption.AllDirectories)
-            .Where(f => !f.Contains($"{Path.DirectorySeparatorChar}tests{Path.DirectorySeparatorChar}") && !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}"))
+        // Server sources only: never descend into build output, tests or other worktrees (.claude),
+        // which may hold other branches or folders this user can't read.
+        string[] skip = ["bin", "obj", "tests", ".git", ".claude"];
+        var sources = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true };
+        var prefixes = root.EnumerateFiles("*.cs")
+            .Concat(root.EnumerateDirectories().Where(d => !skip.Contains(d.Name, StringComparer.OrdinalIgnoreCase))
+                .SelectMany(d => d.EnumerateFiles("*.cs", sources)))
+            .Select(f => f.FullName)
             .SelectMany(f => Regex.Matches(File.ReadAllText(f), @"McpException\(\$?""([a-z][a-z_]+): |Check\(.*, ""([a-z_]+)""\);")
                 .Select(m => m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value))
             .Distinct().ToArray();
