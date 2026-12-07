@@ -39,11 +39,14 @@ public sealed class ModelTools(CsiSessions sessions)
     public static ModelFileVersion GetModelVersion(string modelPath) => ModelFileVersion.Read(modelPath);
 
     [McpServerTool(Name = "open_model", ReadOnly = false, Destructive = true),
-     Description("Open a SAP2000 .sdb, ETABS .edb or SAFE .fdb model. Automatically selects the exact saved-with release when installed. An optional installationId selects a program explicitly. Every upgrade requires interactive confirmation. ReadOnlyWithAnalysis permits solver saves. ReadWrite saves on close. Returns the session ID. See csi://knowledge/model-versions for CSiBridge .bdb status and upgrade rules.")]
+     Description("Open .sdb/.edb/.fdb -> sessionId. Auto-picks saved-with release. Newer release needed = upgrade: ask user, then set upgrade. ReadWrite saves on close. ReadOnlyWithAnalysis: solver may save. Rules: csi://knowledge/model-versions.")]
     public Task<Guid> OpenModelAsync(string modelPath, McpServer server, string? installationId = null,
-        OpenMode mode = OpenMode.ReadOnly, bool visible = false, CancellationToken cancellationToken = default) =>
+        OpenMode mode = OpenMode.ReadOnly, bool visible = false,
+        [Description("Only if user agreed. copy: save upgrade to new file. inPlace: overwrite original (ReadWrite).")] UpgradeChoice upgrade = UpgradeChoice.None,
+        [Description("Absolute new path for upgrade=copy. Default: <name>-<product>-<release> beside original.")] string? upgradeCopyPath = null,
+        CancellationToken cancellationToken = default) =>
         sessions.OpenAsync(installationId, modelPath, mode, visible,
-            (plan, token) => UpgradeConfirmation.RequestAsync(server, plan, token), cancellationToken);
+            (plan, token) => UpgradeConfirmation.RequestAsync(server, plan, upgrade, upgradeCopyPath, token), cancellationToken);
 
     [McpServerTool(Name = "run_analysis", ReadOnly = false, Destructive = true), Description("Run configured analysis cases; return CSI return code, case statuses, fresh solver .LOG completion and warning/error diagnostics. Inspect diagnostics even on success. Requires ReadOnlyWithAnalysis or ReadWrite.")]
     public Task<AnalysisRunResult> RunAnalysisAsync(Guid sessionId, CancellationToken cancellationToken = default) =>

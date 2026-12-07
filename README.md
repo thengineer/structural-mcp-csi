@@ -58,7 +58,7 @@ Example prompts:
 - `get_model_version`: Read the CSI product and exact saved-with release directly from a native model header.
 - `new_blank_model`: Create a blank native model in a new ReadWrite session.
 - `new_model_from_template`: Create and save a native model at a new absolute modelPath in an existing directory.
-- `open_model`: Open a SAP2000 .sdb, ETABS .edb or SAFE .fdb model.
+- `open_model`: Open .sdb/.edb/.fdb -> sessionId.
 - `switch_model`: Open a same-version native model in an existing owned CSI instance, retaining session ID.
 - `model_info`: Inspect the active model, CSI product version, session mode, integrity, present units, lock and analysis case statuses.
 - `set_present_units`: Set CSI API present units (not the GUI unit display).
