@@ -162,7 +162,7 @@ Unblock-File .\structural-mcp-csi-*-win-x64.zip
 Expand-Archive .\structural-mcp-csi-*-win-x64.zip "$env:LOCALAPPDATA\Programs\structural-mcp-csi"
 ```
 
-Register `%LOCALAPPDATA%\Programs\structural-mcp-csi\structural-mcp-csi.exe` as the command instead. Each release has a `.sha256` file and a build provenance attestation (`gh attestation verify <file> --repo thengineer/structural-mcp-csi`) to check your download.
+Register `%LOCALAPPDATA%\Programs\structural-mcp-csi\structural-mcp-csi.exe` as the command instead. Each release has a `.sha256` file and a build provenance attestation (`gh attestation verify <file> --repo thengineer/structural-mcp-csi`) to check your download. The executable isn't code-signed yet, so Windows SmartScreen may warn when you download it in a browser.
 </details>
 
 <details>
