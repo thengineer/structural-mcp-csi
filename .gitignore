@@ -4,3 +4,5 @@ testdata/
 private-docs/
 telemetry.local.json
 __pycache__/
+
+.claude/
