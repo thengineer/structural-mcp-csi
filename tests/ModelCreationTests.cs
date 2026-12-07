@@ -70,6 +70,45 @@ public class ModelCreationTests
     }
 
     [Fact]
+    public void TemplateArgumentsBindToTheirRecords()
+    {
+        var frame = Template("""{"type":"frame2D","frameType":"EccentricBraced","stories":2,"storyHeight":3,"bays":4,"bayWidth":5,"Brace":"Br"}""");
+        Assert.Equal(new Frame2DTemplate(FrameType2D.EccentricBraced, 2, 3, 4, 5, Brace: "Br"), frame);
+        Assert.Equal(new SteelDeckTemplate { Stories = 2, TypicalStoryHeight = 3, BottomStoryHeight = 4,
+            GridLinesX = 5, GridLinesY = 6, SpacingX = 7, SpacingY = 8 },
+            Template("""{"spacingY":8,"type":"SteelDeck","stories":2,"typicalStoryHeight":3,"bottomStoryHeight":4,"gridLinesX":5,"gridLinesY":6,"spacingX":7}"""));
+        Assert.IsType<BlankTemplate>(Template("""{"type":"blank"}"""));
+    }
+
+    [Theory]
+    [InlineData("""{"spans":2}""", "template needs type: blank, beam, frame2D, frame3D, wall, solidBlock, gridOnly, steelDeck.")]
+    [InlineData("""{"type":"frame9"}""", "Unknown template type 'frame9'. Use blank, beam, frame2D, frame3D, wall, solidBlock, gridOnly, steelDeck.")]
+    [InlineData("""{"type":"frame2D","frameType":"PortalFrame","stories":1,"storyHeight":3,"bayWidth":5}""", "frame2D needs bays.")]
+    [InlineData("""{"type":"frame2D","frameType":"PortalFrame","stories":1,"storyHeight":3,"bay":2,"bayWidth":5}""",
+        "frame2D: unknown field 'bay'. Fields: frameType, stories, storyHeight, bays, bayWidth, restraint, beam, column, brace.")]
+    [InlineData("""{"type":"frame2D","frameType":"Portal"}""", "frame2D.frameType must be PortalFrame | ConcentricBraced | EccentricBraced.")]
+    [InlineData("""{"type":"beam","spans":2.5,"spanLength":3}""", "beam.spans must be an integer.")]
+    [InlineData("""{"type":"beam","spans":2,"spanLength":"3m"}""", "beam.spanLength must be a number.")]
+    [InlineData("""{"type":"beam","spans":2,"spanLength":3,"beam":null}""", "beam.beam must be a string.")]
+    [InlineData("""{"type":"wall","restraint":"yes"}""", "wall.restraint must be true or false.")]
+    [InlineData("""{"type":"gridOnly","stories":2}""", "gridOnly needs typicalStoryHeight, bottomStoryHeight, gridLinesX, gridLinesY, spacingX, spacingY.")]
+    [InlineData("""{"type":"blank","stories":2}""", "blank takes no fields; got 'stories'.")]
+    public void TemplateArgumentErrorsNameTheField(string json, string message) =>
+        Assert.Equal(message, Assert.Throws<McpException>(() => Template(json)).Message);
+
+    [Fact]
+    public void SchemaTemplateTypesMatchTheRecords()
+    {
+        var allowed = typeof(TemplateArguments).GetProperty(nameof(TemplateArguments.Type))!
+            .GetCustomAttributes(typeof(System.ComponentModel.DataAnnotations.AllowedValuesAttribute), false)
+            .Cast<System.ComponentModel.DataAnnotations.AllowedValuesAttribute>().Single().Values;
+        Assert.Equal(ModelTemplate.Types.Keys, allowed.Cast<string>());
+    }
+
+    private static ModelTemplate Template(string json) =>
+        ModelTemplate.From(System.Text.Json.JsonSerializer.Deserialize<TemplateArguments>(json, McpJsonUtilities.DefaultOptions));
+
+    [Fact]
     public void FirstSaveReservesThePathAndPreservesExistingData()
     {
         var path = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}.sdb");

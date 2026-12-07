@@ -1,6 +1,7 @@
-# Dot-source this file to get Get-ServerTools, shared by the MCPB bundle and the README tool list.
+# Dot-source this file to get Get-ServerTools, shared by the MCPB bundle and the README tool list,
+# and Get-ServerToolList, the raw tools/list result that the size budget check measures.
 
-function Get-ServerTools([string]$Exe) {
+function Get-ServerToolList([string]$Exe) {
     # Ask the server for its tool list over MCP stdio, with telemetry off.
     $info = [Diagnostics.ProcessStartInfo]::new($Exe)
     $info.RedirectStandardInput = $true; $info.RedirectStandardOutput = $true; $info.RedirectStandardError = $true
@@ -18,8 +19,12 @@ function Get-ServerTools([string]$Exe) {
     }
     finally { if (-not $process.HasExited) { $process.Kill() } }
     if (-not $tools) { throw 'The server reported no tools.' }
+    $tools
+}
+
+function Get-ServerTools([string]$Exe) {
     # Each tool with the first sentence of its description ("e.g." and "i.e." don't end a sentence).
-    $tools | Sort-Object name | ForEach-Object {
+    Get-ServerToolList $Exe | Sort-Object name | ForEach-Object {
         [pscustomobject]@{ name = $_.name; description = ($_.description -split '(?<=(?<!\be\.g|\bi\.e)\.)\s', 2)[0] }
     }
 }
