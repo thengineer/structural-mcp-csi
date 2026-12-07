@@ -58,7 +58,7 @@ internal sealed class StaDispatcher : IDisposable
     {
         ObjectDisposedException.ThrowIf(_shutdown.IsCancellationRequested, this);
         if (_stopped.Task.IsCompleted)
-            throw new InvalidOperationException("The CSI dispatcher thread has stopped.", _threadFailure);
+            throw new CsiWorkerStoppedException("The CSI dispatcher thread has stopped.", _threadFailure);
     }
 
     private async Task<T> PostAsync<T>(Control control, Func<T> action)
@@ -72,7 +72,7 @@ internal sealed class StaDispatcher : IDisposable
         }));
         await Task.WhenAny(result.Task, _stopped.Task).ConfigureAwait(false);
         if (result.Task.IsCompleted) return await result.Task.ConfigureAwait(false);
-        throw new InvalidOperationException("The CSI dispatcher stopped before the operation completed.", _threadFailure);
+        throw new CsiWorkerStoppedException("The CSI dispatcher stopped before the operation completed.", _threadFailure);
     }
 
     // Stop accepting work immediately, cancel queued requests, then clean up on the
@@ -103,7 +103,7 @@ internal sealed class StaDispatcher : IDisposable
         try
         {
             if (_stopped.Task.IsCompleted)
-                throw new InvalidOperationException("The CSI dispatcher stopped before shutdown cleanup could run.", _threadFailure);
+                throw new CsiWorkerStoppedException("The CSI dispatcher stopped before shutdown cleanup could run.", _threadFailure);
             var control = await _ready.Task.ConfigureAwait(false);
             await PostAsync(control, () =>
             {

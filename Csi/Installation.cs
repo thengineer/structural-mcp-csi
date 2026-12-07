@@ -64,9 +64,9 @@ internal sealed record Installation(string Id, string Root, string Product, stri
         {
             // Older catalogs used a major-only ID even for a versioned directory.
             matches = available.Where(i => i.Id.StartsWith(id + ".", StringComparison.OrdinalIgnoreCase)).ToArray();
-            if (matches.Length > 1) throw new McpException($"Ambiguous installation '{id}'. Choose {string.Join(", ", matches.Select(i => i.Id))}.");
+            if (matches.Length > 1) throw new McpException($"unknown_installation: Ambiguous installation '{id}'. Choose {string.Join(", ", matches.Select(i => i.Id))}.");
         }
         return matches.FirstOrDefault(i => File.Exists(i.Executable)) ?? matches.FirstOrDefault()
-            ?? throw new McpException($"Unknown installation '{id}'. Found in {BasePath}: {string.Join(", ", available.Select(i => i.Id))}.");
+            ?? throw new McpException($"unknown_installation: Unknown installation '{id}'. Found in {BasePath}: {string.Join(", ", available.Select(i => i.Id))}.");
     }
 }

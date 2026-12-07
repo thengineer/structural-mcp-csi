@@ -7,7 +7,7 @@
 
 structural-mcp-csi exists to make AI agents fast and reliable in ETABS and SAP2000. It runs locally on your computer and sends a small amount of usage data, so the maintainer can see where agents are slow or get stuck:
 
-- **Tool runs** (which tool, how long it took, whether it worked) show which tools are slow, which fail and where agents retry. Those get fixed first, so your agent finishes tasks in fewer steps and with less waiting.
+- **Tool runs** (which tool, how long it took, whether it worked and, if not, what kind of error) show which tools are slow, which fail and where agents retry. Those get fixed first, so your agent finishes tasks in fewer steps and with less waiting.
 - **One message per month** counts how many installations are in use, and how many of those that started in a given month are still in use later. Continued use is the clearest sign the tools actually help; a drop shows something isn't working. The country set in Windows shows whether regional work is worth it, such as direct support for Eurocode steel design preferences.
 - **Feature requests**, sent only when you approve them, show what to build next.
 
@@ -17,7 +17,7 @@ Usage data is on by default. You can turn it off at any time (see [Turning it of
 
 ## What is sent
 
-**Each time a tool runs:** the tool name, how long it took, whether it succeeded, the structural-mcp-csi version and the time. A random ID links the tool runs of a single structural-mcp-csi run together. A new ID is created each time structural-mcp-csi starts, so separate runs can't be linked.
+**Each time a tool runs:** the tool name, how long it took, whether it succeeded, the structural-mcp-csi version and the time. If it failed: an error code from a fixed list (such as `file_not_found` or `instance_limit`) and, if CSI returned one, its numeric return code. A random ID links the tool runs of a single structural-mcp-csi run together. A new ID is created each time structural-mcp-csi starts, so separate runs can't be linked.
 
 **Once a month:** structural-mcp-csi sends one short message the first time you use it that month. It contains only:
 - the month;

@@ -61,7 +61,7 @@ internal sealed class CsiSession(cOAPI application, Installation installation, s
         Check(SapModel.GetVersion(ref versionText, ref versionNumber), "Read running CSI version");
         if (!Version.TryParse(versionText, out var running) || running.Build < 0 || running.ToString(3) != plan.Target.ToString(3) ||
             (running.Revision >= 0 && plan.Target.Revision >= 0 && running != plan.Target))
-            throw new McpException($"Running CSI version '{versionText}' does not match the destination version {plan.Target}.");
+            throw new McpException($"version_mismatch: Running CSI version '{versionText}' does not match the destination version {plan.Target}.");
         if (saveChanges)
         {
             Check(SapModel.File.Save(ModelPath), $"Save {ModelPath}");
@@ -72,7 +72,7 @@ internal sealed class CsiSession(cOAPI application, Installation installation, s
             // Restrict switching to same-version files. Prevent an implicit upgrade.
             using var input = File.OpenRead(path);
             plan.CheckHeader(ModelFileVersion.Read(input, path));
-            Check(SapModel.File.OpenFile(path), $"Open '{path}' in existing CSI instance");
+            Check(SapModel.File.OpenFile(path), $"Open '{path}' in existing CSI instance", "open_failed");
             SapModel = _application.SapModel;
             ModelPath = path;
             Mode = mode;
@@ -85,7 +85,7 @@ internal sealed class CsiSession(cOAPI application, Installation installation, s
         }
         catch (Exception ex)
         {
-            MarkUncertain($"Model switch outcome could not be verified: {ex.Message}");
+            MarkUncertain($"Model switch outcome could not be verified: {ToolErrors.WithoutCode(ex.Message)}");
             throw;
         }
     }
@@ -107,12 +107,12 @@ internal sealed class CsiSession(cOAPI application, Installation installation, s
     internal void RequireKnownIntegrity()
     {
         if (Integrity == ModelIntegrity.Uncertain)
-            throw new McpException($"Session {Id} needs recovery: {IntegrityDetail} Inspect the model before further changes. Use show_model_for_recovery or close_model with an explicit saveChanges decision.");
+            throw new McpException($"needs_recovery: Session {Id} needs recovery: {IntegrityDetail} Inspect the model before further changes. Use show_model_for_recovery or close_model with an explicit saveChanges decision.");
     }
 
-    internal static void Check(int code, string operation)
+    internal static void Check(int code, string operation, string? errorCode = null)
     {
-        if (code != 0) throw new McpException($"{operation} failed (CSI return code {code}).");
+        if (code != 0) throw new McpException($"{(errorCode is null ? "" : errorCode + ": ")}{operation} failed (CSI return code {code}).");
     }
 
     public void CheckModelPath(bool allowEtabsTextBackup = false)

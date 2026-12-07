@@ -22,15 +22,15 @@ internal sealed record ModelOpenPlan(string Source, ModelFileVersion Header, Ins
         var nearest = candidates.FirstOrDefault(i => VersionForHeader(i.ExecutableVersion!, saved) >= saved);
         var selected = installationId is null ? nearest : Installation.Resolve(installationId, installed);
         if (selected is null)
-            throw new McpException($"No compatible {header.Product} installation for '{source}' saved with {saved}. " +
+            throw new McpException($"no_compatible_installation: No compatible {header.Product} installation for '{source}' saved with {saved}. " +
                 $"Installed: {string.Join(", ", family.Select(i => $"{i.Id} ({i.ExecutableVersion?.ToString() ?? "unknown version"})"))}.");
         if (!family.Contains(selected))
-            throw new McpException($"'{source}' is a {header.Product} model. '{selected.Id}' is {selected.Product}.");
+            throw new McpException($"invalid_input: '{source}' is a {header.Product} model. '{selected.Id}' is {selected.Product}.");
         if (!candidates.Contains(selected))
-            throw new McpException($"Cannot verify the program version of '{selected.Id}' to the precision recorded in '{source}'.");
+            throw new McpException($"version_mismatch: Cannot verify the program version of '{selected.Id}' to the precision recorded in '{source}'.");
         var plan = new ModelOpenPlan(source, header, selected, mode);
         if (plan.Target < saved)
-            throw new McpException($"{selected.Id} {plan.Target} is older than the model's saved version {saved}." +
+            throw new McpException($"version_mismatch: {selected.Id} {plan.Target} is older than the model's saved version {saved}." +
                 (nearest == null ? $" Install {header.Product} {saved} or newer." : $" Retry with {nearest.Id} ({nearest.ExecutableVersion})."));
         return plan;
     }
