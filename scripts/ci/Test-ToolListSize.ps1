@@ -17,7 +17,8 @@ param(
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'ServerTools.ps1')
 
-$tools = @(Get-ServerToolList (Join-Path $App 'structural-mcp-csi.exe'))
+# Resolve here: .NET resolves a relative path against the process directory, not PowerShell's location.
+$tools = @(Get-ServerToolList (Join-Path (Resolve-Path $App).Path 'structural-mcp-csi.exe'))
 $size = (ConvertTo-Json -InputObject $tools -Depth 50 -Compress).Length
 $largest = $tools | Sort-Object { (ConvertTo-Json -InputObject $_ -Depth 50 -Compress).Length } -Descending | Select-Object -First 3
 Write-Host "tools/list: $size of $Budget characters for $($tools.Count) tools. Largest: $($largest.name -join ', ')."
