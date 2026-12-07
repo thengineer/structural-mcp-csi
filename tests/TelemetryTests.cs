@@ -87,7 +87,7 @@ public class TelemetryTests
             Assert.Equal(ServerVersion.Current, props.GetProperty("server_version").GetString());
             Assert.True(Guid.TryParse(props.GetProperty("distinct_id").GetString(), out _));
             var expect = e.GetProperty("event").GetString() == "mcp_tool_call"
-                ? common.Concat(["tool_name", "duration_ms", "outcome"])
+                ? common.Concat(["tool_name", "duration_ms", "outcome"]).Concat(props.GetProperty("outcome").GetString() == "error" ? ["error_code"] : [])
                 : common.Concat(["request_id", "goal", "gap", "needed_outcome", "example"]);
             Assert.Equal(expect.Order(), props.EnumerateObject().Select(p => p.Name).Order());
         }

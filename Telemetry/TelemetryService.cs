@@ -46,7 +46,7 @@ public sealed class TelemetryService : IHostedService, IDisposable
         ["$process_person_profile"] = false
     };
 
-    internal void RecordToolCall(string toolName, double durationMs, ToolOutcome outcome)
+    internal void RecordToolCall(string toolName, double durationMs, ToolOutcome outcome, string? errorCode = null, int? csiReturnCode = null)
     {
         if (!Enabled) return;
         var properties = CommonProperties();
@@ -56,6 +56,12 @@ public sealed class TelemetryService : IHostedService, IDisposable
         {
             ToolOutcome.Success => "success", ToolOutcome.Cancelled => "cancelled", _ => "error"
         };
+        if (outcome == ToolOutcome.Error)
+        {
+            // Only a fixed code and an integer: error messages can contain paths and are never sent.
+            properties["error_code"] = errorCode is not null && ToolErrors.Codes.TryGetValue(errorCode, out var code) ? code : "other";
+            if (csiReturnCode is { } number) properties["csi_return_code"] = number;
+        }
         _queue.Writer.TryWrite(new("mcp_tool_call", DateTimeOffset.UtcNow, properties));
         ReportCohort();
     }
