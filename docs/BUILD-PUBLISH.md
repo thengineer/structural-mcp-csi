@@ -29,6 +29,22 @@ The version comes from `structural-mcp-csi.csproj`. For a new deployment while a
 server is running, use a new version rather than replacing the executable or
 assemblies currently in use. Publishing does not restart Codex or close CSI models.
 
+## Install the checkout for daily use
+
+`scripts/install-local.ps1` publishes whatever is checked out to a new folder under
+`%LOCALAPPDATA%\structural-mcp-csi-dev\builds`, smoke-tests it, and points the junction
+`%LOCALAPPDATA%\structural-mcp-csi-dev\current` at it. Register the stable path once:
+
+```powershell
+./scripts/install-local.ps1
+claude mcp add structural-mcp-csi -s user -- "$env:LOCALAPPDATA\structural-mcp-csi-dev\current\structural-mcp-csi.exe"
+```
+
+After each later install, restart the server in your clients (Claude Code: `/mcp`, reconnect).
+Running servers keep working, but load any assembly they haven't loaded yet from the new build.
+The version is the latest release tag plus `-local.<time>.g<commit>` (`.dirty` for uncommitted
+changes), so these runs are easy to tell apart in usage data. The five newest builds are kept.
+
 ## Connect Codex
 
 For a new registration, use the absolute path to the published executable:
