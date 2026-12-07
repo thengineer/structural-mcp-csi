@@ -49,14 +49,15 @@ internal sealed class CohortPing
 
     // Returns a task that completes when this attempt is finished. Never throws for delivery or file failures:
     // an unsent month is retried on a later tool call because the marker is written only after HTTP acceptance.
-    internal Task TryReportAsync(Func<TelemetryEvent, CancellationToken, Task> send, CancellationToken cancellationToken)
+    // tagged: a telemetry tag is set. The ping then says only "internal", never the tag itself.
+    internal Task TryReportAsync(Func<TelemetryEvent, CancellationToken, Task> send, CancellationToken cancellationToken, bool tagged = false)
     {
         string month = Month(_clock());
         if (Volatile.Read(ref _reportedMonth) == month || Interlocked.Exchange(ref _running, 1) != 0) return Task.CompletedTask;
-        return RunAsync(month, send, cancellationToken);
+        return RunAsync(month, send, tagged, cancellationToken);
     }
 
-    private async Task RunAsync(string month, Func<TelemetryEvent, CancellationToken, Task> send, CancellationToken cancellationToken)
+    private async Task RunAsync(string month, Func<TelemetryEvent, CancellationToken, Task> send, bool tagged, CancellationToken cancellationToken)
     {
         try
         {
@@ -75,7 +76,7 @@ internal sealed class CohortPing
                 // Timestamp is the start of the month so the event cannot be correlated with session events by time.
                 var start = new DateTimeOffset(int.Parse(month[..4], CultureInfo.InvariantCulture),
                     int.Parse(month[5..], CultureInfo.InvariantCulture), 1, 0, 0, 0, TimeSpan.Zero);
-                await send(new(EventName, start, new(StringComparer.Ordinal)
+                var properties = new Dictionary<string, object>(StringComparer.Ordinal)
                 {
                     ["distinct_id"] = DistinctId,
                     ["server_name"] = "csi",
@@ -85,7 +86,9 @@ internal sealed class CohortPing
                     ["country"] = NormalizeCountry(_region()),
                     ["$geoip_disable"] = true,
                     ["$process_person_profile"] = false
-                }), cancellationToken);
+                };
+                if (tagged) properties["internal"] = true;
+                await send(new(EventName, start, properties), cancellationToken);
                 marker.SetLength(0);
                 byte[] bytes = Encoding.UTF8.GetBytes($"{month}\n{cohort}");
                 await marker.WriteAsync(bytes, cancellationToken);

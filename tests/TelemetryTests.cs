@@ -25,9 +25,9 @@ public class TelemetryTests
         }
     }
 
-    private static TelemetryService NewService(HttpClient client, string? enabled = null, CohortPing? cohort = null)
+    private static TelemetryService NewService(HttpClient client, string? enabled = null, CohortPing? cohort = null, string? tag = null)
     {
-        var options = new TelemetryOptions(enabled, "phc_test", null);
+        var options = new TelemetryOptions(enabled, "phc_test", null, tag);
         return new(options, new PostHogClient(client, options), NullLogger<TelemetryService>.Instance, cohort);
     }
 
@@ -157,9 +157,9 @@ public class TelemetryTests
         Assert.DoesNotContain("secret-unknown-tool", string.Join("", handler.Bodies));
     }
 
-    private static async Task RunSession(HttpClient client, CohortPing cohort, int toolCalls = 3, string? enabled = null)
+    private static async Task RunSession(HttpClient client, CohortPing cohort, int toolCalls = 3, string? enabled = null, string? tag = null)
     {
-        using var telemetry = NewService(client, enabled, cohort);
+        using var telemetry = NewService(client, enabled, cohort, tag);
         await telemetry.StartAsync(default);
         for (int i = 0; i < toolCalls; i++) telemetry.RecordToolCall("list_sessions", 1, ToolOutcome.Success);
         await telemetry.StopAsync(default);
@@ -268,6 +268,90 @@ public class TelemetryTests
     [InlineData("1A", "ZZ")]
     public void CountryIsNormalizedToIsoAlpha2(string? input, string expected) =>
         Assert.Equal(expected, CohortPing.NormalizeCountry(input));
+
+    private static async Task<JsonElement[]> TaggedSessionEvents(string? tag)
+    {
+        using var handler = new CaptureHandler();
+        using var client = new HttpClient(handler);
+        using (var telemetry = NewService(client, tag: tag))
+        {
+            await telemetry.StartAsync(default);
+            telemetry.RecordToolCall("list_sessions", 1, ToolOutcome.Success);
+            await telemetry.SubmitFeedbackAsync(Guid.NewGuid(), "goal", "gap", "outcome", null, true, default);
+            await telemetry.StopAsync(default);
+        }
+        return Events(handler);
+    }
+
+    [Theory]
+    [InlineData("tester")]
+    [InlineData("jakob-test_01")]
+    [InlineData("abcdefghijklmnopqrstuvwxyz012345")] // 32 characters
+    public async Task ValidTagIsSentWithToolCallsAndFeatureRequests(string tag)
+    {
+        var events = await TaggedSessionEvents(tag);
+        Assert.Equal(new[] { "mcp_feature_request", "mcp_tool_call" }, events.Select(e => e.GetProperty("event").GetString()).Order());
+        foreach (var e in events)
+        {
+            var props = e.GetProperty("properties");
+            Assert.Equal(tag, props.GetProperty("tag").GetString());
+            // The tag never replaces the random per-run ID.
+            Assert.True(Guid.TryParse(props.GetProperty("distinct_id").GetString(), out _));
+        }
+        Assert.Single(events.Select(e => e.GetProperty("properties").GetProperty("distinct_id").GetString()).Distinct());
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("Jakob")]
+    [InlineData("a b")]
+    [InlineData(" tester")]
+    [InlineData("tester\n")]
+    [InlineData("me@example.com")]
+    [InlineData("abcdefghijklmnopqrstuvwxyz0123456")] // 33 characters
+    [InlineData("ghp_A1b2C3d4E5f6G7h8")]
+    [InlineData("tester\u0131")] // non-ASCII lowercase letter
+    public async Task InvalidTagIsNeverSent(string? tag)
+    {
+        Assert.Null(new TelemetryOptions(null, "phc_test", null, tag).Tag);
+        var events = await TaggedSessionEvents(tag);
+        Assert.Equal(2, events.Length);
+        foreach (var e in events)
+        {
+            Assert.False(e.GetProperty("properties").TryGetProperty("tag", out _));
+            Assert.True(Guid.TryParse(e.GetProperty("properties").GetProperty("distinct_id").GetString(), out _));
+        }
+        if (!string.IsNullOrEmpty(tag))
+        {
+            // Not even a trimmed, lowercased or truncated form is sent.
+            string raw = JsonSerializer.Serialize(events);
+            string probe = tag.Trim();
+            Assert.DoesNotContain(probe[..Math.Min(probe.Length, 6)], raw, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    [Theory]
+    [InlineData("tester", true)]
+    [InlineData("Jakob", false)]
+    [InlineData(null, false)]
+    public async Task CohortPingSaysOnlyThatATagIsSet(string? tag, bool expectInternal)
+    {
+        using var handler = new CaptureHandler();
+        using var client = new HttpClient(handler);
+        await RunSession(client, new CohortPing(TempMarker(), () => new DateTimeOffset(2026, 11, 17, 0, 0, 0, TimeSpan.Zero), () => "US"), toolCalls: 1, tag: tag);
+        var ping = Assert.Single(Events(handler), e => e.GetProperty("event").GetString() == CohortPing.EventName);
+        var props = ping.GetProperty("properties");
+        Assert.False(props.TryGetProperty("tag", out _));
+        Assert.Equal("cohort", props.GetProperty("distinct_id").GetString());
+        Assert.Equal(new DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero), ping.GetProperty("timestamp").GetDateTimeOffset());
+        string[] expected = ["$geoip_disable", "$process_person_profile", "cohort", "country", "distinct_id", "month", "server_name", "server_version"];
+        Assert.Equal((expectInternal ? expected.Append("internal") : expected).Order(StringComparer.Ordinal),
+            props.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal));
+        if (expectInternal) Assert.True(props.GetProperty("internal").GetBoolean());
+        foreach (string body in handler.Bodies.Where(b => b.Contains(CohortPing.EventName)))
+            Assert.DoesNotContain("tester", body);
+    }
 
     [Fact]
     public async Task NetworkFailuresDoNotEscapeShutdown()
