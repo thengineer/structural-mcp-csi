@@ -27,6 +27,8 @@ Usage data is on by default. You can turn it off at any time (see [Turning it of
 
 Every installation that started in the same month reports the same start month, so it identifies a group, not you. The message contains no ID, so it can't be traced back to you or linked to your tool usage. structural-mcp-csi keeps the last month it was sent and the start month in `%LOCALAPPDATA%\structural-mcp-csi\cohort-ping`. You can delete this file at any time; at most, one extra message is then sent, and the next message reports a new start month.
 
+**If you set a tag:** if you set `STRUCTURAL_MCP_CSI_TELEMETRY_TAG` (meant for developers and testers), its value is sent with tool runs and feature requests, and the monthly message says only that a tag is set.
+
 **Never sent:** your name, email, username, computer name or any lasting user or device ID; your models, file paths, tool inputs or results; your AI prompts or conversations; error messages. No cookies or tracking are used. Your IP address reaches PostHog as part of any internet connection, but it is discarded and not used to look up your location.
 
 ## Feature requests
