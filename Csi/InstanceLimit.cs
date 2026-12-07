@@ -23,13 +23,13 @@ internal static class InstanceLimit
         {
             try { held = mutex.WaitOne(TimeSpan.FromSeconds(30)); }
             catch (AbandonedMutexException) { held = true; }
-            if (!held) throw new McpException("Another CSI instance is starting. Retry when it finishes.");
+            if (!held) throw new McpException("instance_starting: Another CSI instance is starting. Retry when it finishes.");
             int max = Maximum(Environment.GetEnvironmentVariable("STRUCTURAL_MCP_CSI_MAX_INSTANCES"));
             int count = 0;
             foreach (string product in Products)
                 foreach (var process in Process.GetProcessesByName(product))
                     using (process) { if (!process.HasExited) count++; }
-            if (count >= max) throw new McpException($"CSI instance limit reached ({count}/{max}). Close an instance or reuse an existing session. Configure STRUCTURAL_MCP_CSI_MAX_INSTANCES to change the limit.");
+            if (count >= max) throw new McpException($"instance_limit: CSI instance limit reached ({count}/{max}). Close an instance or reuse an existing session. Configure STRUCTURAL_MCP_CSI_MAX_INSTANCES to change the limit.");
             return launch();
         }
         finally { if (held) mutex.ReleaseMutex(); }
