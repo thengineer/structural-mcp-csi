@@ -1,0 +1,20 @@
+# Sorts the "--generate-notes" part of each GitHub release (see workflows/release.yml) by PR label.
+# PR titles become the bullet points, so they are written for engineers: see the rule in
+# .github/pull_request_template.md and CLAUDE.md.
+changelog:
+  exclude:
+    labels:
+      - internal       # CI, telemetry, refactoring: nothing an ETABS/SAP2000 user would notice
+      - dependencies   # Dependabot updates
+      - duplicate
+      - invalid
+      - wontfix
+  categories:
+    - title: New
+      labels: [enhancement]
+    - title: Fixed
+      labels: [bug]
+    - title: Documentation
+      labels: [documentation]
+    - title: Other changes
+      labels: ['*']

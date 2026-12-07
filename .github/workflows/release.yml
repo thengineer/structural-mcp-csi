@@ -106,16 +106,9 @@ jobs:
         run: |
           $zip = '${{ steps.package.outputs.zip }}'
           $mcpb = '${{ steps.mcpb.outputs.path }}'
-          $notes = @"
-          Unofficial MCP server for CSI ETABS and SAP2000. Not affiliated with Computers and Structures, Inc.
-
-          **Install:** in Claude Desktop, open the ``.mcpb`` file for a one-click install. For other MCP clients, unzip the ``.zip`` anywhere and register ``structural-mcp-csi.exe``. Requires 64-bit Windows and a licensed ETABS or SAP2000 installation; .NET is included.
-
-          **Verify:** compare the SHA-256 with the ``.sha256`` file, or run ``gh attestation verify <zip> --repo ${{ github.repository }}``. The executable is not code-signed, so Windows SmartScreen may warn when it is downloaded with a browser.
-
-          Usage data is on by default and can be turned off; see [PRIVACY.md](https://github.com/${{ github.repository }}/blob/${{ github.ref_name }}/PRIVACY.md).
-          "@
-          $flags = @('--title', '${{ github.ref_name }}', '--notes', $notes, '--generate-notes', '--verify-tag')
+          # The notes are only the change list, grouped by PR label (.github/release.yml).
+          # Install, verification and privacy details live in the README.
+          $flags = @('--title', '${{ github.ref_name }}', '--generate-notes', '--verify-tag')
           if ('${{ steps.version.outputs.prerelease }}' -eq 'true') { $flags += '--prerelease' }
           "${{ steps.mcpb.outputs.sha256 }}  $(Split-Path $mcpb -Leaf)" | Set-Content "$mcpb.sha256" -Encoding ascii -NoNewline
           # A copy under a fixed name, so releases/latest/download/structural-mcp-csi.mcpb always resolves
