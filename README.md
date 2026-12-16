@@ -1,8 +1,8 @@
 # structural-mcp-csi
 
-Unofficial MCP server that lets AI agents safely build, edit, analyse and design CSI ETABS and SAP2000 models. Works with Claude, Codex, Copilot and other MCP clients.
+MCP server that lets AI agents safely build, edit, analyse and design CSI ETABS and SAP2000 models. Works with Claude, Codex, Copilot and other MCP clients.
 
-> **Independent project.** Not affiliated with, endorsed by or supported by Computers and Structures, Inc. (CSI). ETABS, SAP2000, SAFE, CSiBridge and CSI are trademarks of their respective owners.
+> **Community project.** Not affiliated with, endorsed by or supported by Computers and Structures, Inc. (CSI). ETABS, SAP2000, SAFE, CSiBridge and CSI are trademarks of their respective owners.
 
 
 ## Why use AI agents for structural work?
