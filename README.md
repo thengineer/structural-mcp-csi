@@ -83,7 +83,7 @@ Example prompts:
 
 **Analysis**
 
-- `run_analysis`: Run analysis cases -> return code, case statuses, solver log completion + warnings/errors (check even on success).
+- `run_analysis`: Run analysis -> return code, case statuses + run flags, solver log completion + warnings/errors (check even on success).
 - `refresh_analysis`: Recheck case statuses + solver log of session's last run, no rerun.
 
 **Design**

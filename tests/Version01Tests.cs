@@ -228,13 +228,61 @@ public class Version01Tests
         var app = new Mock<cOAPI>();
         app.SetupGet(a=>a.SapModel).Returns(model.Object);
         var session = new CsiSession(app.Object,new("etabs-23","","ETABS",".edb"),"",OpenMode.ReadOnly,0);
-        Assert.Throws<IOException>(()=>ResultDisplay.WithSettings<int>(session,new([],[],null,null,null,null),()=>{
+        Assert.Throws<IOException>(()=>ResultDisplay.WithSettings<int>(session,new([],[],null,null,null,null),_=>{
             Assert.Equal(new[] {""},cases);
             Assert.Equal(new[] {""},combos);
             throw new IOException("read failed");
         }));
         Assert.Equal(new[] {"A"},cases);
         Assert.Equal(new[] {"C"},combos);
+    }
+
+    private delegate int TypedNames(ref int count, ref string[] keys, eLoadCaseType type);
+    private delegate int Statuses(ref int count, ref string[] keys, ref int[] values);
+
+    [Theory]
+    [InlineData("A", true)]   // not run
+    [InlineData("B", true)]   // could not start
+    [InlineData("C", false)]  // not finished: completed steps have results
+    [InlineData("*", false)]  // at least one of them has results
+    public void ExportOfCasesWithoutResultsSaysSo(string requested, bool rejected)
+    {
+        var db = new Mock<cDatabaseTables>();
+        var loadCases = new Mock<cLoadCases>();
+        loadCases.Setup(l=>l.GetNameList(ref It.Ref<int>.IsAny,ref It.Ref<string[]>.IsAny,It.IsAny<eLoadCaseType>()))
+            .Returns((TypedNames)((ref int n,ref string[] v,eLoadCaseType _)=>{v=["A","B","C","D"]; n=4; return 0;}));
+        var analyze = new Mock<cAnalyze>();
+        analyze.Setup(a=>a.GetCaseStatus(ref It.Ref<int>.IsAny,ref It.Ref<string[]>.IsAny,ref It.Ref<int[]>.IsAny))
+            .Returns((Statuses)((ref int n,ref string[] v,ref int[] s)=>{v=["A","B","C","D"]; s=[1,2,3,4]; n=4; return 0;}));
+        var model = new Mock<cSapModel>();
+        model.SetupGet(m=>m.DatabaseTables).Returns(db.Object);
+        model.SetupGet(m=>m.LoadCases).Returns(loadCases.Object);
+        model.SetupGet(m=>m.Analyze).Returns(analyze.Object);
+        var app = new Mock<cOAPI>();
+        app.SetupGet(a=>a.SapModel).Returns(model.Object);
+        var session = new CsiSession(app.Object,new("etabs-23","","ETABS",".edb"),"",OpenMode.ReadOnly,0);
+        var options = new ResultOptions([requested],null,null,null,null,null);
+        if (!rejected) { Assert.Equal(7, ResultDisplay.WithSettings(session,options,_=>7)); return; }
+        var error = Assert.Throws<McpException>(()=>ResultDisplay.WithSettings(session,options,_=>7));
+        Assert.Contains($"'{requested}'", error.Message);
+        Assert.Contains("run_analysis", error.Message);
+        db.Verify(d=>d.SetLoadCasesSelectedForDisplay(ref It.Ref<string[]>.IsAny), Times.Never());
+    }
+
+    [Fact]
+    public void EmptyFilterListsMeanNoFilter()
+    {
+        var none = new ResultOptions([], [], [], null, null, null).Normalized();
+        Assert.False(none.Active);
+        // Naming either cases or combinations still deselects the other kind.
+        var cases = new ResultOptions(["A"], [], [], null, null, null).Normalized();
+        Assert.Equal(new[] { "A" }, cases.Cases);
+        Assert.Empty(cases.Combos!);
+        Assert.Null(cases.Groups);
+        var combos = new ResultOptions(null, ["C"], ["G"], null, null, null).Normalized();
+        Assert.Null(combos.Cases);
+        Assert.Equal(new[] { "C" }, combos.Combos);
+        Assert.Equal(new[] { "G" }, combos.Groups);
     }
 
     [Fact]
@@ -264,7 +312,7 @@ public class Version01Tests
         foreach (string[] combos in new string[][] { [], ["C"] })
         {
             comboSets.Clear();
-            Assert.Equal(7, ResultDisplay.WithSettings(session,new([],combos,null,null,null,null),()=>7));
+            Assert.Equal(7, ResultDisplay.WithSettings(session,new([],combos,null,null,null,null),_=>7));
             // Asking for none changes nothing. Asking for one selects it, then puts back nothing selected.
             Assert.Equal(combos.Length == 0 ? [] : new[] { "C", "" }, comboSets.Select(s => s.Single()));
         }
@@ -284,7 +332,7 @@ public class Version01Tests
         var session = new CsiSession(app.Object, new("etabs-23", "", "ETABS", ".edb"), "", OpenMode.ReadWrite, 0);
         var original = new IOException("read failed");
         var error = Assert.Throws<McpException>(() => ResultDisplay.WithSettings<int>(session,
-            new([], [], null, null, null, null), () => throw original));
+            new([], [], null, null, null, null), _ => throw original));
         Assert.Equal(ModelIntegrity.Uncertain, session.Integrity);
         Assert.Contains("could not be restored", session.IntegrityDetail);
         Assert.Same(original, Assert.IsType<AggregateException>(error.InnerException).InnerExceptions[0]);

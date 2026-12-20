@@ -162,32 +162,89 @@ internal sealed class CsiSession(cOAPI application, Installation installation, s
         AnalysisMessage[]? BeforeMessages);
     private AnalysisAttempt? _lastAnalysis;
 
-    public AnalysisRunResult RunAnalysis()
+    private (string[] Names, bool[] Flags) ReadRunFlags()
+    {
+        int count = 0; string[] names = []; bool[] flags = [];
+        Check(SapModel.Analyze.GetRunCaseFlag(ref count, ref names, ref flags), "Read analysis run flags");
+        if (count == 0) return ([], []);
+        if (names == null || flags == null || names.Length < count || flags.Length < count)
+            throw new McpException("CSI returned incomplete analysis run flags.");
+        return (names[..count], flags[..count]);
+    }
+
+    // Returns what could not be restored, or null. Tries every flag even after a failure.
+    private string? RestoreRunFlags(List<(string Name, bool Run)> changed)
+    {
+        var failed = new List<string>();
+        for (int i = changed.Count - 1; i >= 0; i--)
+        {
+            try { Check(SapModel.Analyze.SetRunCaseFlag(changed[i].Name, changed[i].Run, false), "Restore"); }
+            catch (Exception ex) { failed.Add($"'{changed[i].Name}' to {(changed[i].Run ? "Run" : "Do Not Run")} ({ex.Message})"); }
+        }
+        return failed.Count == 0 ? null : $"Run flags could not be restored: {string.Join(", ", failed)}.";
+    }
+
+    /// <summary>
+    /// Runs the cases the model has flagged, or only <paramref name="cases"/> (names or * patterns).
+    /// A chosen subset is set through the model's run flags, which are put back after the run.
+    /// </summary>
+    public AnalysisRunResult RunAnalysis(string[]? cases = null)
     {
         if (Mode == OpenMode.ReadOnly) throw new McpException("ReadOnly sessions cannot run analysis.");
         RequireKnownIntegrity();
+        // An empty list means the same as none: run what the model has flagged.
+        if (cases is { Length: 0 }) cases = null;
+        string[]? chosen = null;
+        var changed = new List<(string Name, bool Run)>();
+        if (cases != null)
+        {
+            var (names, flags) = ReadRunFlags();
+            chosen = NameSelection.Resolve(cases, names, "case");
+            try
+            {
+                for (int i = 0; i < names.Length; i++)
+                {
+                    bool run = chosen.Contains(names[i]);
+                    if (flags[i] == run) continue;
+                    Check(SapModel.Analyze.SetRunCaseFlag(names[i], run, false), $"Set run flag of '{names[i]}'");
+                    changed.Add((names[i], flags[i]));
+                }
+            }
+            catch (Exception ex)
+            {
+                if (RestoreRunFlags(changed) is { } stuck) MarkUncertain($"{stuck} Nothing was run.");
+                throw new McpException($"{ToolErrors.WithoutCode(ex.Message)} No analysis was run.", ex);
+            }
+        }
         // An opened native model already has a path. CSI may save in place as part of this run.
         // An unconditional File.Save here would also write models that need no pre-analysis save.
         string log = Path.ChangeExtension(ModelPath, ".LOG");
         LogStamp? before = null;
         bool baselineKnown = false;
         try { before = AnalysisLog.Stamp(log); baselineKnown = true; } catch (IOException) { } catch (UnauthorizedAccessException) { }
-        string[]? requested = null;
-        try
+        string[]? requested = chosen;
+        if (requested == null)
         {
-            int count = 0; string[] names = []; bool[] flags = [];
-            Check(SapModel.Analyze.GetRunCaseFlag(ref count, ref names, ref flags), "Read analysis run flags");
-            requested = names.Take(count).Where((_, i) => flags[i]).ToArray();
+            try
+            {
+                var (names, flags) = ReadRunFlags();
+                requested = names.Where((_, i) => flags[i]).ToArray();
+            }
+            catch (Exception) { /* Return diagnostics even if CSI does not expose flags. */ }
         }
-        catch (Exception) { /* Return diagnostics even if CSI does not expose flags. */ }
         int? code = null;
         string? error = null;
         AnalysisMessage[]? beforeMessages = null;
         try { beforeMessages = ReadAnalysisMessages(); } catch (Exception) { /* optional source */ }
         try { code = SapModel.Analyze.RunAnalysis(); }
         catch (Exception ex) { error = ex.Message; }
+        // ETABS 23 and SAP2000 27 accept run flag changes on the locked model and keep its results.
+        string? unrestored = RestoreRunFlags(changed);
         _lastAnalysis = new(log, before, baselineKnown, code, requested, error, beforeMessages);
-        return RefreshAnalysis();
+        var result = RefreshAnalysis();
+        if (unrestored == null) return result;
+        MarkUncertain(unrestored);
+        return result with { Detail = result.Detail == null ? unrestored : $"{result.Detail}; {unrestored}" };
     }
 
     public AnalysisRunResult RefreshAnalysis()
@@ -225,17 +282,27 @@ internal sealed class CsiSession(cOAPI application, Installation installation, s
             m.Type.Contains("error", StringComparison.OrdinalIgnoreCase) || m.Type.Contains("fatal", StringComparison.OrdinalIgnoreCase));
         bool verified = statusKnown && (allFinished || (attempt.Code == 0 && attempt.Requested == null)) &&
             (attempt.Code == 0 || (complete && attempt.Requested is { Length: > 0 })) && !hasErrors;
-        if (verified)
+        // A run that left cases unfinished is a known state, not an unknown one: this run's solver
+        // log exists and CSI reports a status for every requested case. The model is as it was, so
+        // the session stays usable. Solver errors are expected here and stay diagnostics.
+        string[] unfinished = statusKnown && attempt.Requested != null
+            ? attempt.Requested.Where(name => !cases.Any(c => c.CaseName == name && c.Status == "Finished")).ToArray() : [];
+        bool incomplete = !verified && statusKnown && fresh && attempt.Error == null && unfinished.Length > 0 &&
+            attempt.Requested!.All(name => cases.Any(c => c.CaseName == name));
+        if (verified || incomplete)
         {
             if (Integrity == ModelIntegrity.Uncertain && IntegrityDetail?.StartsWith("Analysis outcome", StringComparison.Ordinal) == true)
             { Integrity = ModelIntegrity.Modified; IntegrityDetail = null; }
             else MarkModified(preserveAnalysis: true);
         }
         else MarkUncertain("Analysis outcome could not be verified. Inspect diagnostics and refresh_analysis before making further changes.");
-        string outcome = !verified ? "Unverified" : attempt.Code != 0 ? "CompletedWithApiError" :
+        if (incomplete)
+            messages.Add("Not finished: " + string.Join(", ", unfinished.Select(name => $"{name} ({cases.First(c => c.CaseName == name).Status})")) +
+                ". Results exist for finished cases and for the steps an unfinished case completed.");
+        string outcome = incomplete ? "Incomplete" : !verified ? "Unverified" : attempt.Code != 0 ? "CompletedWithApiError" :
             diagnostics.Length > 0 || analysisMessages.Length > 0 ? "CompletedWithDiagnostics" : "Completed";
         return new(attempt.Code, outcome, complete, fresh, attempt.Path, cases, diagnostics, messages.Count == 0 ? null : string.Join("; ", messages),
-            analysisMessages, attempt.Requested);
+            analysisMessages, attempt.Requested, incomplete ? unfinished : null);
     }
 
     private AnalysisMessage[] ReadAnalysisMessages()
@@ -257,16 +324,23 @@ internal sealed class CsiSession(cOAPI application, Installation installation, s
             Value(row, "TagRun"), Value(row, "DateTime"))).ToArray();
     }
 
-    private AnalysisCaseStatus[] ReadCaseStatus()
+    internal AnalysisCaseStatus[] ReadCaseStatus()
     {
         int count = 0;
         string[] names = [];
         int[] statuses = [];
         Check(SapModel.Analyze.GetCaseStatus(ref count, ref names, ref statuses), "Read analysis status");
+        var run = new Dictionary<string, bool>(StringComparer.Ordinal);
+        try
+        {
+            var (flagged, flags) = ReadRunFlags();
+            for (int i = 0; i < flagged.Length; i++) run[flagged[i]] = flags[i];
+        }
+        catch (Exception) { /* The status is still useful without run flags. */ }
         return Enumerable.Range(0, count).Select(i => new AnalysisCaseStatus(names[i], statuses[i] switch
         {
             1 => "Not run", 2 => "Could not start", 3 => "Not finished", 4 => "Finished", _ => $"Unknown ({statuses[i]})"
-        })).ToArray();
+        }, run.TryGetValue(names[i], out bool flag) ? flag : null)).ToArray();
     }
 
     public ModelUnits GetPresentUnits() => ReadPresentUnits(SapModel, "Read present units");

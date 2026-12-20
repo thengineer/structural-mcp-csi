@@ -46,6 +46,9 @@ PROFILES = {
         "new_beam": ((0, 3, 4), (6, 3, 4)),
         "pattern_type_field": "Type",
         "vertical_reaction": "FZ",
+        "combo_table": "Load Combination Definitions",
+        # None = the dead load case name of the model under test.
+        "combo_row": {"Name": "IT-COMBO", "Type": "Linear Add", "IsAuto": "No", "LoadName": None, "SF": "1"},
     },
 }
 
@@ -307,6 +310,81 @@ def analysis_and_results(s):
     s.close(session, saveChanges=False)
 
 
+def append_row(path, values):
+    """Add one row to an exported CSV, keeping its header and byte-order mark."""
+    with open(path, "rb") as file:
+        had_bom = file.read(3) == b"\xef\xbb\xbf"
+    with open(path, encoding="utf-8-sig", newline="") as file:
+        rows = list(csv.reader(file))
+    header = rows[0]
+    unknown = set(values) - set(header)
+    check(not unknown, f"No columns {sorted(unknown)} in {header}")
+    rows.append([values.get(key, "") for key in header])
+    with open(path, "w", encoding="utf-8-sig" if had_bom else "utf-8", newline="") as file:
+        csv.writer(file).writerows(rows)
+
+
+def run_chosen_cases(s):
+    """Run one case only, check the others did not run and the model's run flags came back."""
+    session = s.new_template_model("cases")
+    before = {c["caseName"]: c["run"] for c in s.call("model_info", sessionId=session)["cases"]}
+    check(len(before) > 1 and all(isinstance(flag, bool) for flag in before.values()), f"Run flags: {before}")
+    dead = next((name for name in before if name.lower() == "dead"), None)
+    check(dead, f"No dead load case in {list(before)}")
+    run = s.call("run_analysis", sessionId=session, cases=[dead.lower()[:2] + "*"])
+    check(run["outcome"].startswith("Completed") and run["requestedCases"] == [dead], f"Analysis: {run}")
+    status = {c["caseName"]: c["status"] for c in run["cases"]}
+    check(status[dead] == "Finished", f"{dead} did not finish: {status}")
+    others = [name for name in before if name != dead and before[name] and not name.startswith("~")]
+    check(others and all(status[name] != "Finished" for name in others), f"Cases that should not have run: {status}")
+    # ETABS adds internal cases such as ~LLRF when it analyses; compare the ones that existed before.
+    after = {c["caseName"]: c["run"] for c in run["cases"] if c["caseName"] in before}
+    check(after == before, f"Run flags changed from {before}: {run['cases']}")
+    _, _, reactions = s.read_table(session, "Joint Reactions", cases=[dead.upper()])
+    check(reactions, "No joint reactions")
+    try:
+        s.read_table(session, "Joint Reactions", cases=[others[0]])
+        raise CheckFailed(f"Exporting {others[0]}, which did not run, gave no error")
+    except ToolError as error:
+        check("run_analysis" in str(error), f"Unclear error for a case without results: {error}")
+    # Without cases the model's own flags apply again, and the earlier results stay.
+    run = s.call("run_analysis", sessionId=session)
+    check(run["outcome"].startswith("Completed"), f"Second analysis: {run}")
+    check(all(c["status"] == "Finished" for c in run["cases"] if before.get(c["caseName"])), f"Cases: {run['cases']}")
+    s.close(session, saveChanges=False)
+
+
+def results_by_case_and_combination(s):
+    """Export results by case, by combination and by both. ETABS only: SAP2000 cannot export an
+    empty combination table for editing, so the test cannot define one there."""
+    session = s.new_template_model("selection")
+    selections = s.call("list_result_selections", sessionId=session)
+    dead = next((c for c in selections["cases"] if c.lower() == "dead"), None)
+    check(dead, f"No dead load case in {selections['cases']}")
+    table = s.profile["combo_table"]
+    directory, path, _ = s.read_table(session, table, mode="ForEditing")
+    append_row(path, {key: dead if value is None else value for key, value in s.profile["combo_row"].items()})
+    result = s.call("apply_database", sessionId=session, directory=directory, tableKeys=[table])
+    check(result["fatalErrors"] == 0 and result["errors"] == 0, f"Import errors: {result}")
+    selections = s.call("list_result_selections", sessionId=session)
+    check("IT-COMBO" in selections["combos"], f"IT-COMBO missing from {selections['combos']}")
+    run = s.call("run_analysis", sessionId=session)
+    check(run["outcome"].startswith("Completed"), f"Analysis: {run}")
+
+    def output_cases(**arguments):
+        _, _, rows = s.read_table(session, "Joint Reactions", **arguments)
+        check(rows, f"No joint reactions for {arguments}")
+        return {row[column(rows, "OutputCase")] for row in rows}
+
+    check(output_cases(cases=[dead]) == {dead}, "cases alone returned other output cases")
+    check(output_cases(combos=["it-*"]) == {"IT-COMBO"}, "combination wildcard mismatch")
+    check(output_cases(combos=["IT-COMBO"]) == {"IT-COMBO"}, "combos alone returned other output cases")
+    check(output_cases(cases=[dead], combos=["IT-COMBO"]) == {dead, "IT-COMBO"}, "cases with combos mismatch")
+    # The export must leave the model's own display selection as it found it, so repeat once.
+    check(output_cases(cases=[dead], combos=[]) == {dead}, "second cases-only export mismatch")
+    s.close(session, saveChanges=False)
+
+
 def etabs_stories(s):
     """Replace the story layout and read it back."""
     session = s.opened(s.call("new_blank_model", installationId=s.id, modelPath=s.model("stories"), units="kN_m_C"))
@@ -325,6 +403,8 @@ SCENARIOS = [
     ("geometry-tables", geometry_is_visible_to_tables, {"SAP2000", "ETABS"}),
     ("table-edit", table_edit_round_trip, {"SAP2000", "ETABS"}),
     ("analysis", analysis_and_results, {"SAP2000", "ETABS"}),
+    ("case-selection", run_chosen_cases, {"SAP2000", "ETABS"}),
+    ("result-selection", results_by_case_and_combination, {"ETABS"}),
     ("etabs-stories", etabs_stories, {"ETABS"}),
 ]
 

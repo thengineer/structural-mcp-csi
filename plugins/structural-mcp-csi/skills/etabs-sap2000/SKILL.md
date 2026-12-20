@@ -19,8 +19,8 @@ If its tools are not available, tell the user that this plugin's MCP server is n
    - Other data: `read_database` with `mode: ForEditing`, edit the CSV, then `apply_database` with the same directory and table keys. Check `errors`, `warnings` and `unverifiedTableKeys` before treating the change as done. Leave `GUID` empty for new rows.
    - Use `set_present_units` before exporting if the units matter for precision. Changing units invalidates earlier ForEditing exports.
    - ETABS stories: `set_story_definitions`, before adding geometry.
-5. **Analyse and design.** `run_analysis` returns case statuses and solver diagnostics; read the diagnostics even when it succeeds. `run_design` runs the configured design procedures. Analysis locks the model; `unlock_model` discards results.
-6. **Read results.** `list_result_selections` gives valid case, combination and group names; then `read_database` with `cases`, `combos` or `groups` (for example the "Joint Reactions" table).
+5. **Analyse and design.** `run_analysis` returns case statuses, run flags and solver diagnostics; read the diagnostics even when it succeeds. Pass `cases` (names or `*` wildcards, e.g. `["Dead", "EQ*"]`) to run only those and skip slow ones; the model's own run flags are put back afterwards. Outcome `Incomplete` means the cases in `unfinishedCases` did not finish (for example a pushover that stopped converging): tell the user, and carry on with the finished cases. `run_design` runs the configured design procedures. Analysis locks the model; `unlock_model` discards results.
+6. **Read results.** `list_result_selections` gives valid case, combination and group names; then `read_database` with `cases`, `combos` or `groups` (for example the "Joint Reactions" table). `cases` and `combos` take names or `*` wildcards; `envelope` reduces the rows to min/max with the governing case.
 7. **Close.** `close_model` every session you opened. ReadWrite sessions save on close by default; pass `saveChanges: false` to discard unsaved changes. `list_sessions` shows what is still open.
 
 ## Safety
