@@ -7,6 +7,8 @@ starting. Cancellation does not forcibly terminate a CSI call that has begun.
 Multi-step operations check cancellation at safe boundaries. Geometry import rolls
 back added objects on cancellation; table imports clear staged edits before commit.
 Once table apply begins, the server finishes read-back even if the client cancels.
+Rows CSI keeps because they are still in use, and rows CSI adds on its own, do not make
+the state uncertain: they are reported in `tablesWithDifferences` and the session stays usable.
 Design runs can stop between design families; completed families remain completed.
 Cancelled table exports can leave already completed CSVs in their destination folder.
 

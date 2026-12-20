@@ -116,6 +116,52 @@ public class TableFileTests
     }
 
     [Fact]
+    public void ExtraRowsAreKeptOnlyWhenIdenticalToARowFromBeforeTheApply()
+    {
+        // SAP2000 keeps a material that is in use and also adds default materials of its own.
+        var before = PatternTable(["C30", "Concrete", "1", "g-c30"], ["Q355", "Steel", "1", "g-q355"]);
+        var submitted = PatternTable(["C30", "Concrete", "1", "g-c30"]);
+        var extra = CsiTableExchange.ExtraRows(before, submitted,
+            PatternTable(["C30", "Concrete", "1", "g-c30"], ["Tendon", "Tendon", "1", "g-new"], ["Q355", "Steel", "1", "g-q355"], ["Q355-1", "Steel", "1", "g-copy"]), Patterns);
+        Assert.Equal(new[] { "Q355" }, extra!.Value.Kept);
+        Assert.Equal(new[] { "Tendon", "Q355-1" }, extra.Value.Added);
+        // A row from before that came back changed was neither kept nor added.
+        Assert.Null(CsiTableExchange.ExtraRows(before, submitted,
+            PatternTable(["C30", "Concrete", "1", "g-c30"], ["Q355", "Steel", "2", "g-q355"]), Patterns));
+        // A submitted row that is missing or changed is never explained by extra rows.
+        Assert.Null(CsiTableExchange.ExtraRows(before, submitted,
+            PatternTable(["C30", "Concrete", "2", "g-c30"], ["Q355", "Steel", "1", "g-q355"]), Patterns));
+    }
+
+    [Fact]
+    public void WithoutAnIdentifierExtraRowsMustLeaveTheSubmittedOrderIntact()
+    {
+        static TableData Points(params string[] names) => new(["Name"], names.Length, names);
+        TableField[] fields = [new("Name", "Name", null, true)];
+        var before = Points("P1", "P2", "P3");
+        var extra = CsiTableExchange.ExtraRows(before, Points("P1", "P3"), Points("P1", "P2", "P3"), fields);
+        Assert.Equal(new[] { "P2" }, extra!.Value.Kept);
+        Assert.Null(CsiTableExchange.ExtraRows(before, Points("P1", "P3"), Points("P3", "P2", "P1"), fields));
+    }
+
+    [Fact]
+    public void WarningsAreReadFromEtabsAndSap2000ImportLogs()
+    {
+        string etabs = "Material Properties - General Table:  1 of 1 records successfully read\r\n\r\n*** Warning Message 1 ***\r\n" +
+            "Can not delete material property A992Fy50!  It is used in the frame section property named W14X500.\r\n\r\n" +
+            "*** Warning Message 2 ***\r\nCan not delete material property A615Gr60!  It is used in the frame section property named ConcCol.\r\n\r\n";
+        Assert.Equal(new[] {
+            "Can not delete material property A992Fy50!  It is used in the frame section property named W14X500.",
+            "Can not delete material property A615Gr60!  It is used in the frame section property named ConcCol." },
+            CsiTableExchange.ImportWarnings(etabs));
+        string sap = "*** Warning Message 1 ***\nTable name:  MATERIAL PROPERTIES 01 - GENERAL\n" +
+            "Can not delete material Q355!  It is used in the frame section property named FSEC1.\n\n";
+        Assert.Equal(new[] { "MATERIAL PROPERTIES 01 - GENERAL: Can not delete material Q355!  It is used in the frame section property named FSEC1." },
+            CsiTableExchange.ImportWarnings(sap));
+        Assert.Empty(CsiTableExchange.ImportWarnings("Number of warnings:  0\r\n"));
+    }
+
+    [Fact]
     public void RowsTheCsvLeavesOutAreFoundByIdentifier()
     {
         var current = PatternTable(["Dead", "Dead", "1", "g-dead"], ["Live", "Live", "0", "g-live"], ["Wind", "Wind", "0", "g-wind"]);

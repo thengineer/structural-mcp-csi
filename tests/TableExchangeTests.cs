@@ -12,6 +12,7 @@ public class TableExchangeTests : IDisposable
         ref string[] descriptions, ref string[] units, ref bool[] editable);
     private delegate int Export(string key, string group, ref int version, string path, string separator);
     private delegate int Stage(string key, ref int version, ref string[] fields, int rows, ref string[] cells);
+    private delegate int Apply(bool fill, ref int fatal, ref int errors, ref int warnings, ref int info, ref string log);
 
     private readonly DirectoryInfo _folder = Directory.CreateTempSubdirectory("structural-mcp-csi-tests-");
     private readonly Dictionary<string, string> _live = new() { ["First"] = "A,1", ["Second"] = "B" };
@@ -22,6 +23,8 @@ public class TableExchangeTests : IDisposable
     private bool _partialApply;
     private Action? _afterStage;
     private Action? _afterApply;
+    private int _importErrors;
+    private string _importLog = "";
 
     public TableExchangeTests()
     {
@@ -42,14 +45,16 @@ public class TableExchangeTests : IDisposable
             It.IsAny<int>(), ref It.Ref<string[]>.IsAny)).Returns((Stage)StageCells);
         db.Setup(d => d.CancelTableEditing()).Returns(() => { _staged.Clear(); return 0; });
         db.Setup(d => d.ApplyEditedTables(true, ref It.Ref<int>.IsAny, ref It.Ref<int>.IsAny,
-            ref It.Ref<int>.IsAny, ref It.Ref<int>.IsAny, ref It.Ref<string>.IsAny)).Returns(() =>
+            ref It.Ref<int>.IsAny, ref It.Ref<int>.IsAny, ref It.Ref<string>.IsAny)).Returns((Apply)((bool _, ref int _, ref int errors, ref int _, ref int _, ref string log) =>
         {
             _applies++;
+            errors = _importErrors;
+            log = _importLog;
             foreach (var (key, value) in _staged)
                 if (!_partialApply || key == "First") _live[key] = value;
             _afterApply?.Invoke();
             return 0;
-        });
+        }));
     }
 
     private int List(ref int count, ref string[] keys, ref string[] names, ref int[] types, ref bool[] empty)
@@ -133,18 +138,48 @@ public class TableExchangeTests : IDisposable
         Assert.Equal(1, _applies);
     }
 
-    [Fact]
-    public void RowsCsiKeptAreNamedInTheRecoveryMessage()
+    private TableApplyResult DeleteAllButNorth(string readBack)
     {
         string[] keys = ["First"];
+        _live["First"] = "North\r\nStillUsed";
         var exports = CsiTableExchange.ReadDatabase(_session, _folder.FullName, keys, TableReadMode.ForEditing);
         File.WriteAllText(exports[0].CsvPath, "Name\r\nNorth\r\n");
-        _afterApply = () => _live["First"] = "North\r\nStillUsed";
-        var result = CsiTableExchange.ApplyDatabase(_session, _folder.FullName, keys, deleteMissingRows: true);
-        Assert.Equal(keys, result.UnverifiedTableKeys);
-        Assert.Equal(ModelIntegrity.Uncertain, _session.Integrity);
-        Assert.Contains("kept 1 row the edit left out (StillUsed)", _session.IntegrityDetail);
+        _afterApply = () => _live["First"] = readBack;
+        return CsiTableExchange.ApplyDatabase(_session, _folder.FullName, keys, deleteMissingRows: true);
+    }
+
+    [Fact]
+    public void RowsCsiKeptOrAddedAreReportedAndTheSessionStaysUsable()
+    {
+        _importLog = "*** Warning Message 1 ***\r\nCan not delete StillUsed!  It is used in Frame1.\r\n\r\n";
+        var result = DeleteAllButNorth("Default-1\r\nNorth\r\nStillUsed");
+        Assert.Empty(result.VerifiedTableKeys);
+        Assert.Empty(result.UnverifiedTableKeys);
+        var difference = Assert.Single(result.TablesWithDifferences!);
+        Assert.Equal("First", difference.TableKey);
+        Assert.Equal(new[] { "StillUsed" }, difference.RowsKeptByCsi);
+        Assert.Equal(new[] { "Default-1" }, difference.RowsAddedByCsi);
+        Assert.Equal(new[] { "Can not delete StillUsed!  It is used in Frame1." }, result.CsiWarnings);
+        Assert.Equal(ModelIntegrity.Modified, _session.Integrity);
         Assert.Contains("StillUsed", File.ReadAllText(result.ImportLogPath));
+    }
+
+    [Fact]
+    public void KeptRowsDoNotExcuseAMissingSubmittedRow()
+    {
+        var result = DeleteAllButNorth("Other\r\nStillUsed");
+        Assert.Equal(new[] { "First" }, result.UnverifiedTableKeys);
+        Assert.Null(result.TablesWithDifferences);
+        Assert.Equal(ModelIntegrity.Uncertain, _session.Integrity);
+    }
+
+    [Fact]
+    public void KeptRowsWithImportErrorsStillNeedRecovery()
+    {
+        _importErrors = 1;
+        var result = DeleteAllButNorth("North\r\nStillUsed");
+        Assert.Single(result.TablesWithDifferences!);
+        Assert.Equal(ModelIntegrity.Uncertain, _session.Integrity);
     }
 
     [Fact]
