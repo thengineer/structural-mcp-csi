@@ -34,6 +34,10 @@ PROFILES = {
         "frame_table": "Connectivity - Frame",
         "material_table": "Material Properties 01 - General",
         "section_table": "Frame Section Assignments",
+        # SAP2000 27 misreports added objects in a hidden 2D template that has never been shown
+        # (return code 1 with no name, although the object exists), so geometry uses a 3D frame.
+        "geometry_template": {"type": "frame3D", "frameType": "OpenFrame", "stories": 1, "storyHeight": 3.5,
+                              "baysX": 1, "bayWidthX": 6, "baysY": 1, "bayWidthY": 6},
         "new_beam": ((0, 5, 3.5), (6, 5, 3.5)),
         "pattern_type_field": "DesignType",
         "vertical_reaction": "F3",
@@ -45,7 +49,9 @@ PROFILES = {
         "frame_table": "Beam Object Connectivity",
         "material_table": "Material Properties - General",
         "section_table": "Frame Assignments - Section Properties",
-        "new_beam": ((0, 3, 4), (6, 3, 4)),
+        # Clear of the template's own beams: ETABS refuses a frame that duplicates one.
+        "new_beam": ((0, 2.5, 4), (6, 2.5, 4)),
+        "refuses_duplicate_frames": True,
         "pattern_type_field": "Type",
         "vertical_reaction": "FZ",
         "combo_table": "Load Combination Definitions",
@@ -172,9 +178,9 @@ class Scenario:
         self.call("close_model", sessionId=session_id, **arguments)
         self.sessions.discard(session_id)
 
-    def new_template_model(self, stem):
+    def new_template_model(self, stem, template="template"):
         return self.opened(self.call("new_model_from_template", installationId=self.id, modelPath=self.model(stem),
-                                     template=self.profile["template"], units="kN_m_C"))
+                                     template=self.profile.get(template) or self.profile["template"], units="kN_m_C"))
 
     def read_table(self, session_id, table_key, **arguments):
         directory = tempfile.mkdtemp(dir=self.folder, prefix="export-")
@@ -245,7 +251,7 @@ def lifecycle(s):
 
 def geometry_is_visible_to_tables(s):
     """add_geometry, then find the new beam in a table export without reopening (CSI-001)."""
-    session = s.new_template_model("geometry")
+    session = s.new_template_model("geometry", "geometry_template")
     _, _, assignments = s.read_table(session, s.profile["section_table"])
     check(assignments, "The template model has no frame section assignments")
     section_column = column(assignments, "AnalSect", "SectProp", "Sect")
@@ -258,6 +264,19 @@ def geometry_is_visible_to_tables(s):
     check(os.path.exists(resolved), f"No resolved geometry file at {resolved}")
     _, _, frames = s.read_table(session, s.profile["frame_table"])
     check(any("IT-BEAM" in row.values() for row in frames), f"IT-BEAM missing from {s.profile['frame_table']}")
+    if s.profile.get("refuses_duplicate_frames"):
+        # The same beam again: refused, explained, rolled back, and the session stays usable.
+        twin = s.folder / "twin.tsv"
+        twin.write_text(tsv.read_text(encoding="utf-8").replace("IT-BEAM", "IT-TWIN"), encoding="utf-8")
+        try:
+            s.call("add_geometry", sessionId=session, path=str(twin))
+            raise CheckFailed("A duplicate of IT-BEAM was added")
+        except ToolError as error:
+            check("'IT-BEAM' already has its ends" in str(error), f"Unclear refusal: {error}")
+        state = next(item for item in s.server.tool("list_sessions") if item["sessionId"] == session)
+        check(state["integrity"] != "Uncertain", f"Session needs recovery: {state.get('integrityDetail')}")
+        _, _, frames = s.read_table(session, s.profile["frame_table"])
+        check(not any("IT-TWIN" in row.values() for row in frames), "IT-TWIN exists after the refusal")
     s.close(session, saveChanges=False)
 
 
