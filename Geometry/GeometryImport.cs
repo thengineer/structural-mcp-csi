@@ -119,7 +119,17 @@ internal static class GeometryImport
                     cancellationToken.ThrowIfCancellationRequested();
                     string name = "", pi = Point(row.I), pj = Point(row.J);
                     creationUnverified = true;
-                    Check(frames.AddByPoint(pi, pj, ref name, row.Section, row.Name), $"Add frame {pi} to {pj}");
+                    int added = frames.AddByPoint(pi, pj, ref name, row.Section, row.Name);
+                    if (added != 0)
+                    {
+                        // An unchanged frame list shows that CSI created nothing, so the refusal is a known outcome.
+                        if (SameNames(frames.GetNameList, frameNames)) creationUnverified = false;
+                        string? twin = creationUnverified ? null : FrameWithSameEnds(points, frames, frameNames, pi, pj);
+                        if (twin != null)
+                            throw new McpException($"Add frame {pi} to {pj} failed: frame '{twin}' already has its ends at these two locations, " +
+                                $"and {session.Installation.Product} did not add a duplicate.");
+                        Check(added, $"Add frame {pi} to {pj}");
+                    }
                     if (name.Length == 0 || !frameNames.Add(name)) throw new McpException("CSI did not return a distinct new frame.");
                     undo.Push((name, () => frames.Delete(name)));
                     creationUnverified = false;
@@ -192,6 +202,37 @@ internal static class GeometryImport
             throw new McpException(session.IntegrityDetail!, ex);
         }
         return output;
+    }
+
+    private static bool SameNames(GetNames get, HashSet<string> expected)
+    {
+        try { return ObjectNames(get, "objects").SetEquals(expected); }
+        catch { return false; }
+    }
+
+    /// <summary>An existing frame whose two ends are at the locations of the given points, in either direction.</summary>
+    private static string? FrameWithSameEnds(cPointObj points, cFrameObj frames, IEnumerable<string> existing, string pi, string pj)
+    {
+        try
+        {
+            var cache = new Dictionary<string, (double X, double Y, double Z)?>(StringComparer.Ordinal);
+            (double X, double Y, double Z)? At(string point)
+            {
+                if (cache.TryGetValue(point, out var known)) return known;
+                double x = 0, y = 0, z = 0;
+                return cache[point] = points.GetCoordCartesian(point, ref x, ref y, ref z, "Global") == 0 ? (x, y, z) : null;
+            }
+            static bool Near(double a, double b) => Math.Abs(a - b) <= 1e-6 * Math.Max(1, Math.Abs(a));
+            bool Same(string first, string second) => At(first) is { } a && At(second) is { } b && Near(a.X, b.X) && Near(a.Y, b.Y) && Near(a.Z, b.Z);
+            foreach (string frame in existing)
+            {
+                string i = "", j = "";
+                if (frames.GetPoints(frame, ref i, ref j) != 0) continue;
+                if ((Same(i, pi) && Same(j, pj)) || (Same(i, pj) && Same(j, pi))) return frame;
+            }
+        }
+        catch { /* The plain CSI failure is reported when the cause cannot be established. */ }
+        return null;
     }
 
     private static void ValidateRequestedNames(IEnumerable<string> requested, HashSet<string> existing, string kind)
