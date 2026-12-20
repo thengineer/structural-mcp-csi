@@ -62,10 +62,8 @@ internal static class ResultDisplay
                 var combos = options.Combos ?? [];
                 if (cases.Length > 0) Validate(cases, CaseNames(m), "case");
                 if (combos.Length > 0) Validate(combos, ComboNames(m), "combination");
-                Select(cases, db.GetLoadCasesSelectedForDisplay, db.SetLoadCasesSelectedForDisplay,
-                    (ref int count, ref string[] names) => m.LoadCases.GetNameList(ref count, ref names), "cases", restore);
-                Select(combos, db.GetLoadCombinationsSelectedForDisplay, db.SetLoadCombinationsSelectedForDisplay,
-                    (ref int count, ref string[] names) => m.RespCombo.GetNameList(ref count, ref names), "combinations", restore);
+                Select(cases, db.GetLoadCasesSelectedForDisplay, db.SetLoadCasesSelectedForDisplay, "cases", restore);
+                Select(combos, db.GetLoadCombinationsSelectedForDisplay, db.SetLoadCombinationsSelectedForDisplay, "combinations", restore);
             }
             if (options.Envelope.HasValue)
             {
@@ -101,20 +99,18 @@ internal static class ResultDisplay
                 throw new McpException($"Unknown {kind} '{name}'. Use its exact CSI name.");
     }
 
-    private static void Select(string[] requested, GetSelection get, SetSelection set, GetSelection listDefined, string kind, Stack<Action> restore)
+    private static void Select(string[] requested, GetSelection get, SetSelection set, string kind, Stack<Action> restore)
     {
         int count = 0;
         string[] old = [];
         int code = get(ref count, ref old);
-        // ETABS returns 1 for the current selection when there are no combinations.
-        // GetNameList still succeeds in this case, whereas RespCombo.Count can return -99.
-        if (code == 1 && requested.Length == 0)
+        // ETABS 23 returns 1 and no names when nothing is selected for display, whether or not
+        // any cases or combinations are defined. That is a state to restore, not a failure.
+        if (code == 1 && count == 0)
         {
-            int defined = 0;
-            string[] names = [];
-            if (listDefined(ref defined, ref names) == 0 && defined == 0) return;
+            if (requested.Length == 0) return;
         }
-        Check(code, $"Read selected {kind}");
+        else Check(code, $"Read selected {kind}");
         // The CSI setter uses a single blank string to deselect every item.
         string[] original = count > 0 ? old.Take(count).ToArray() : [""];
         restore.Push(() => Check(set(ref original), $"Restore selected {kind}"));
