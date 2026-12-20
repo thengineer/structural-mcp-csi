@@ -282,6 +282,26 @@ def table_edit_round_trip(s):
     check(table in result["verifiedTableKeys"], f"Import not verified: {result}")
     _, _, after = s.read_table(session, table)
     check(any(row[name] == "IT_LIVE" for row in after), "IT_LIVE missing after import")
+
+    # A CSV that leaves a row out deletes it, which has to be asked for.
+    directory, path, rows = s.read_table(session, table, mode="ForEditing")
+    with open(path, "rb") as file:
+        had_bom = file.read(3) == b"\xef\xbb\xbf"
+    with open(path, "w", encoding="utf-8-sig" if had_bom else "utf-8", newline="") as file:
+        writer = csv.DictWriter(file, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(row for row in rows if row[name] != "IT_LIVE")
+    try:
+        s.call("apply_database", sessionId=session, directory=directory, tableKeys=[table])
+        raise CheckFailed("A CSV without IT_LIVE was applied without deleteMissingRows")
+    except ToolError as error:
+        check("IT_LIVE" in str(error) and "deleteMissingRows" in str(error), f"Unclear refusal: {error}")
+    _, _, kept = s.read_table(session, table)
+    check(any(row[name] == "IT_LIVE" for row in kept), "IT_LIVE was deleted by a refused apply")
+    result = s.call("apply_database", sessionId=session, directory=directory, tableKeys=[table], deleteMissingRows=True)
+    check(result["fatalErrors"] == 0 and result["errors"] == 0 and table in result["verifiedTableKeys"], f"Delete: {result}")
+    _, _, after = s.read_table(session, table)
+    check(not any(row[name] == "IT_LIVE" for row in after), "IT_LIVE still there after deleteMissingRows")
     s.close(session, saveChanges=False)
 
 

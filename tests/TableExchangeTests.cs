@@ -134,6 +134,40 @@ public class TableExchangeTests : IDisposable
     }
 
     [Fact]
+    public void RowsCsiKeptAreNamedInTheRecoveryMessage()
+    {
+        string[] keys = ["First"];
+        var exports = CsiTableExchange.ReadDatabase(_session, _folder.FullName, keys, TableReadMode.ForEditing);
+        File.WriteAllText(exports[0].CsvPath, "Name\r\nNorth\r\n");
+        _afterApply = () => _live["First"] = "North\r\nStillUsed";
+        var result = CsiTableExchange.ApplyDatabase(_session, _folder.FullName, keys, deleteMissingRows: true);
+        Assert.Equal(keys, result.UnverifiedTableKeys);
+        Assert.Equal(ModelIntegrity.Uncertain, _session.Integrity);
+        Assert.Contains("kept 1 row the edit left out (StillUsed)", _session.IntegrityDetail);
+        Assert.Contains("StillUsed", File.ReadAllText(result.ImportLogPath));
+    }
+
+    [Fact]
+    public void CsvThatLeavesOutExistingRowsNeedsAnExplicitDelete()
+    {
+        string[] keys = ["First", "Second"];
+        _live["First"] = "W14X90\r\nW16X40";
+        var exports = CsiTableExchange.ReadDatabase(_session, _folder.FullName, keys, TableReadMode.ForEditing);
+        File.WriteAllText(exports[0].CsvPath, "Name\r\nW14X90\r\n");
+        var error = Assert.Throws<McpException>(() => CsiTableExchange.ApplyDatabase(_session, _folder.FullName, keys));
+        Assert.Contains("'First'", error.Message);
+        Assert.Contains("W16X40", error.Message);
+        Assert.Contains("deleteMissingRows", error.Message);
+        // Nothing was staged or applied, and the export is still good for a corrected attempt.
+        Assert.Empty(_staged);
+        Assert.Equal(0, _applies);
+        Assert.Equal(ModelIntegrity.Ready, _session.Integrity);
+        var result = CsiTableExchange.ApplyDatabase(_session, _folder.FullName, keys, deleteMissingRows: true);
+        Assert.Equal(keys, result.VerifiedTableKeys);
+        Assert.Equal("W14X90", _live["First"]);
+    }
+
+    [Fact]
     public void CancellationAfterStagingClearsBufferWithoutCommitting()
     {
         string[] keys = ["First", "Second"];

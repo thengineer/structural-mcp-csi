@@ -95,4 +95,55 @@ public class TableFileTests
         Assert.False(CsiTableExchange.Matches(submitted,
             PatternTable(["Dead", "Dead", "1", "g-dead"], ["Live", "Live", "0", "g-other"]), Patterns));
     }
+
+    [Fact]
+    public void RowsCsiRefusedToDeleteAreNamed()
+    {
+        // ETABS keeps a section an auto-select list still uses, even when the CSV left it out.
+        var submitted = PatternTable(["Dead", "Dead", "1", "g-dead"], ["IT_LIVE", "Live", "0", ""]);
+        var readBack = PatternTable(["Kept", "Dead", "1", "g-kept"], ["IT_LIVE", "Live", "0", "g-new"], ["Dead", "Dead", "1", "g-dead"]);
+        Assert.False(CsiTableExchange.Matches(submitted, readBack, Patterns));
+        Assert.Equal(new[] { 0 }, CsiTableExchange.RetainedRows(submitted, readBack, Patterns));
+    }
+
+    [Fact]
+    public void RetainedRowsNeedEverySubmittedRowPresent()
+    {
+        var submitted = PatternTable(["Dead", "Dead", "1", "g-dead"], ["IT_LIVE", "Live", "0", ""]);
+        Assert.Null(CsiTableExchange.RetainedRows(submitted,
+            PatternTable(["Kept", "Dead", "1", "g-kept"], ["IT_LIVE", "Live", "2", "g-new"], ["Dead", "Dead", "1", "g-dead"]), Patterns));
+        Assert.Null(CsiTableExchange.RetainedRows(submitted, submitted, Patterns));
+    }
+
+    [Fact]
+    public void RowsTheCsvLeavesOutAreFoundByIdentifier()
+    {
+        var current = PatternTable(["Dead", "Dead", "1", "g-dead"], ["Live", "Live", "0", "g-live"], ["Wind", "Wind", "0", "g-wind"]);
+        // Only the new row was written: the classic way to delete everything else by accident.
+        Assert.Equal((3, "Dead,Live,Wind"), LeftOut(current, PatternTable(["IT_LIVE", "Live", "0", ""])));
+        // As many rows as before, but one of them replaced an existing row.
+        Assert.Equal((1, "Wind"), LeftOut(current,
+            PatternTable(["Dead", "Dead", "1", "g-dead"], ["Live", "Live", "0", "g-live"], ["IT_LIVE", "Live", "0", ""])));
+        // Renaming, editing, reordering and adding rows leave nothing out.
+        Assert.Equal(0, LeftOut(current, PatternTable(["Wind X", "Wind", "0", "g-wind"], ["Dead", "Dead", "0", "g-dead"],
+            ["Live", "Live", "0", "g-live"], ["IT_LIVE", "Live", "0", ""])).Item1);
+    }
+
+    [Fact]
+    public void WithoutAnIdentifierOnlyFewerRowsCountAsLeftOut()
+    {
+        static TableData Sections(params string[] names) => new(["Name"], names.Length, names);
+        var current = Sections("W14X90", "W16X40", "W16X40");
+        Assert.Equal((2, "W16X40"), LeftOut(current, Sections("W14X90")));
+        // The remaining names are all still there, so only the number of rows can be reported.
+        Assert.Equal((1, ""), LeftOut(current, Sections("W14X90", "W16X40")));
+        // An edited name in a table without identifiers cannot be told from a replaced row.
+        Assert.Equal(0, LeftOut(current, Sections("W14X90", "W16X40", "W18X50")).Item1);
+    }
+
+    private static (int, string) LeftOut(TableData current, TableData submitted)
+    {
+        var (count, labels) = CsiTableExchange.RowsLeftOut(current, submitted);
+        return (count, string.Join(",", labels));
+    }
 }

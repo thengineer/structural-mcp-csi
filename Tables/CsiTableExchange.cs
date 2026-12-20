@@ -76,7 +76,8 @@ internal static class CsiTableExchange
         return exports.ToArray();
     }
 
-    public static TableApplyResult ApplyDatabase(CsiSession session, string directory, string[] tableKeys, CancellationToken cancellationToken = default)
+    public static TableApplyResult ApplyDatabase(CsiSession session, string directory, string[] tableKeys, CancellationToken cancellationToken = default,
+        bool deleteMissingRows = false)
     {
         session.RequireEditAccess();
         cancellationToken.ThrowIfCancellationRequested();
@@ -95,7 +96,17 @@ internal static class CsiTableExchange
             if (snapshot.TableVersion != version || snapshot.PresentUnits != units || snapshot.BaselineHash != Baseline(current))
                 throw new McpException($"'{key}' or its units changed in CSI. Export it again before applying edits.");
             using var file = File.OpenText(path);
-            pending.Add(new(key, path, version, TableFileCodec.ReadCsv(key, file, snapshot.FieldKeys), fields));
+            var submitted = TableFileCodec.ReadCsv(key, file, snapshot.FieldKeys);
+            // A CSV replaces its whole table, so a row left out is a row deleted. Writing only the
+            // new rows is an easy mistake; deleting has to be asked for.
+            if (!deleteMissingRows && RowsLeftOut(current, submitted) is { Count: > 0 } leftOut)
+            {
+                string shown = leftOut.Labels.Length == 0 ? "" :
+                    $" ({string.Join(", ", leftOut.Labels.Take(10))}{(leftOut.Labels.Length > 10 ? $" and {leftOut.Labels.Length - 10} more" : "")})";
+                throw new McpException($"'{key}': the CSV leaves out {leftOut.Count} existing row{(leftOut.Count == 1 ? "" : "s")}{shown}, which would delete " +
+                    $"{(leftOut.Count == 1 ? "it" : "them")}. Nothing was applied. Keep the exported rows and add or edit, or set deleteMissingRows=true to delete.");
+            }
+            pending.Add(new(key, path, version, submitted, fields));
         }
 
         string logPath = Path.Combine(folder, $"csi-import-{Guid.NewGuid():N}.log");
@@ -136,6 +147,7 @@ internal static class CsiTableExchange
         // After commit begins, finish read-back even if the client cancels. The
         // model may already be changed and its actual outcome must be recorded.
         bool outcomeKnown = false;
+        var retainedNotes = new List<string>();
         try
         {
             Exception? applyFailure = null;
@@ -161,6 +173,14 @@ internal static class CsiTableExchange
                         continue;
                     }
                     logFile.WriteLine($"Read-back differs for '{item.Key}' (submitted {item.Data.RowCount}, read back {actual.RowCount} rows).");
+                    if (RetainedRows(item.Data, actual, item.Fields) is { Length: > 0 } retained)
+                    {
+                        var labels = RowLabels(actual, retained);
+                        logFile.WriteLine($"All submitted rows are present; CSI kept {retained.Length} row{(retained.Length == 1 ? "" : "s")} the edit left out: {string.Join(", ", labels)}.");
+                        string shown = string.Join(", ", labels.Take(10)) + (labels.Length > 10 ? $" and {labels.Length - 10} more" : "");
+                        retainedNotes.Add($" '{item.Key}': all submitted rows are present, but CSI kept {retained.Length} row{(retained.Length == 1 ? "" : "s")} the edit left out ({shown})." +
+                            " CSI keeps rows it cannot delete, such as items still in use or built-in defaults (see the warnings in the log).");
+                    }
                     if (item.Key == "Load Pattern Definitions - Auto Seismic - User Coefficient")
                     {
                         var missing = MissingUserCoefficientPatterns(item.Data, actual);
@@ -182,8 +202,40 @@ internal static class CsiTableExchange
         }
         finally
         {
-            if (!outcomeKnown) session.MarkUncertain($"Table apply outcome was not fully verified. See '{logPath}'.");
+            if (!outcomeKnown) session.MarkUncertain($"Table apply outcome was not fully verified.{string.Concat(retainedNotes)} See '{logPath}'.");
         }
+    }
+
+    /// <summary>
+    /// Existing rows that the submitted table no longer contains. With a unique row identifier
+    /// (GUID or UniqueName) each one is found exactly, so renamed, edited and reordered rows are
+    /// not counted. Without one, only a lower row count is certain; labels that are gone are named.
+    /// </summary>
+    internal static (int Count, string[] Labels) RowsLeftOut(TableData current, TableData submitted)
+    {
+        int width = current.FieldKeys.Length, id = IdColumn(current);
+        var rows = Enumerable.Range(0, current.RowCount);
+        if (id >= 0)
+        {
+            var ids = rows.Select(row => current.Cells[row * width + id]).ToArray();
+            if (ids.All(value => value.Length > 0) && ids.Distinct(StringComparer.Ordinal).Count() == ids.Length)
+            {
+                var kept = Enumerable.Range(0, submitted.RowCount).Select(row => submitted.Cells[row * width + id]).ToHashSet(StringComparer.Ordinal);
+                var gone = RowLabels(current, rows.Where(row => !kept.Contains(ids[row])).ToArray());
+                return (gone.Length, gone);
+            }
+        }
+        int fewer = current.RowCount - submitted.RowCount;
+        if (fewer <= 0) return (0, []);
+        var remaining = RowLabels(submitted, Enumerable.Range(0, submitted.RowCount).ToArray()).ToHashSet(StringComparer.Ordinal);
+        return (fewer, RowLabels(current, rows.ToArray()).Where(label => !remaining.Contains(label)).Distinct().ToArray());
+    }
+
+    private static string[] RowLabels(TableData table, int[] rows)
+    {
+        int col = Array.IndexOf(table.FieldKeys, "Name");
+        if (col < 0) col = 0;
+        return rows.Select(row => table.Cells[row * table.FieldKeys.Length + col] is { Length: > 0 } label ? label : $"row {row + 1}").ToArray();
     }
 
     internal static string[] MissingUserCoefficientPatterns(TableData expected, TableData actual)
@@ -258,14 +310,57 @@ internal static class CsiTableExchange
         return Convert.ToHexString(hash.Hash!);
     }
 
+    private static int IdColumn(TableData table) => Array.FindIndex(table.FieldKeys, key => key is "GUID" or "UniqueName");
+
+    private static bool[] MeasuredColumns(TableData table, TableField[] fields) =>
+        table.FieldKeys.Select(key => fields.Any(f => f.FieldKey == key && !string.IsNullOrWhiteSpace(f.Units))).ToArray();
+
+    private static bool SameRow(TableData expected, int row, TableData actual, int other, bool[] measured, int skip)
+    {
+        int width = expected.FieldKeys.Length;
+        for (int col = 0; col < width; col++)
+        {
+            if (col == skip) continue;
+            string left = expected.Cells[row * width + col], right = actual.Cells[other * width + col];
+            if (left == right) continue;
+            // Model labels such as 001 are strings. Only unit-bearing columns get numeric comparison.
+            if (!measured[col] || !SameDecimalText(left, right))
+                return false;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// For a read-back that failed verification: the read-back rows that no submitted row accounts
+    /// for, when every submitted row is present. Null when a submitted row is missing or changed.
+    /// CSI leaves such rows behind when it refuses to delete an item that is still referenced.
+    /// Row order is ignored; this explains a mismatch and never verifies anything.
+    /// </summary>
+    internal static int[]? RetainedRows(TableData expected, TableData actual, TableField[] fields)
+    {
+        if (actual.RowCount <= expected.RowCount || !expected.FieldKeys.SequenceEqual(actual.FieldKeys)) return null;
+        int width = expected.FieldKeys.Length, id = IdColumn(expected);
+        var measured = MeasuredColumns(expected, fields);
+        var unclaimed = Enumerable.Range(0, actual.RowCount).ToList();
+        for (int row = 0; row < expected.RowCount; row++)
+        {
+            // A row added in the edit has no identifier yet, so it matches on every other field.
+            int skip = id >= 0 && expected.Cells[row * width + id].Length == 0 ? id : -1;
+            int index = unclaimed.FindIndex(other => SameRow(expected, row, actual, other, measured, skip));
+            if (index < 0) return null;
+            unclaimed.RemoveAt(index);
+        }
+        return unclaimed.ToArray();
+    }
+
     internal static bool Matches(TableData expected, TableData actual, TableField[] fields)
     {
         if (expected.RowCount != actual.RowCount || !expected.FieldKeys.SequenceEqual(actual.FieldKeys)) return false;
         int width = expected.FieldKeys.Length;
-        var measured = expected.FieldKeys.Select(key => fields.Any(f => f.FieldKey == key && !string.IsNullOrWhiteSpace(f.Units))).ToArray();
+        var measured = MeasuredColumns(expected, fields);
         // Reorder only when CSI provides a unique row identifier. In other tables row order
         // can carry meaning (for example, points defining a curve).
-        int id = Array.FindIndex(expected.FieldKeys, key => key is "GUID" or "UniqueName");
+        int id = IdColumn(expected);
         var byId = new Dictionary<string, int>(StringComparer.Ordinal);
         if (id >= 0)
         {
@@ -275,19 +370,7 @@ internal static class CsiTableExchange
                 if (value.Length == 0 || !byId.TryAdd(value, row)) { byId.Clear(); break; }
             }
         }
-        bool Same(int row, int other, int skip)
-        {
-            for (int col = 0; col < width; col++)
-            {
-                if (col == skip) continue;
-                string left = expected.Cells[row * width + col], right = actual.Cells[other * width + col];
-                if (left == right) continue;
-                // Model labels such as 001 are strings. Only unit-bearing columns get numeric comparison.
-                if (!measured[col] || !SameDecimalText(left, right))
-                    return false;
-            }
-            return true;
-        }
+        bool Same(int row, int other, int skip) => SameRow(expected, row, actual, other, measured, skip);
 
         if (byId.Count == 0)
         {
