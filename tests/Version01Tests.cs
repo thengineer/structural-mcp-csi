@@ -238,6 +238,41 @@ public class Version01Tests
     }
 
     [Fact]
+    public void NothingSelectedForDisplayIsNotAReadFailure()
+    {
+        // ETABS 23 returns 1 and no names when nothing is selected, even with combinations defined.
+        var db = new Mock<cDatabaseTables>();
+        string[] cases = ["A"];
+        var comboSets = new List<string[]>();
+        db.Setup(d=>d.GetLoadCasesSelectedForDisplay(ref It.Ref<int>.IsAny,ref It.Ref<string[]>.IsAny))
+            .Returns((Get)((ref int n,ref string[] v)=>{v=cases; n=v.Length; return 0;}));
+        db.Setup(d=>d.GetLoadCombinationsSelectedForDisplay(ref It.Ref<int>.IsAny,ref It.Ref<string[]>.IsAny))
+            .Returns((Get)((ref int n,ref string[] v)=>{n=0; return 1;}));
+        db.Setup(d=>d.SetLoadCasesSelectedForDisplay(ref It.Ref<string[]>.IsAny))
+            .Returns((Set)((ref string[] v)=>{cases=v;return 0;}));
+        db.Setup(d=>d.SetLoadCombinationsSelectedForDisplay(ref It.Ref<string[]>.IsAny))
+            .Returns((Set)((ref string[] v)=>{comboSets.Add(v);return 0;}));
+        var defined = new Mock<cCombo>();
+        defined.Setup(c=>c.GetNameList(ref It.Ref<int>.IsAny,ref It.Ref<string[]>.IsAny))
+            .Returns((Get)((ref int n,ref string[] v)=>{v=["C"]; n=1; return 0;}));
+        var model = new Mock<cSapModel>();
+        model.SetupGet(m=>m.DatabaseTables).Returns(db.Object);
+        model.SetupGet(m=>m.RespCombo).Returns(defined.Object);
+        var app = new Mock<cOAPI>();
+        app.SetupGet(a=>a.SapModel).Returns(model.Object);
+        var session = new CsiSession(app.Object,new("etabs-23","","ETABS",".edb"),"",OpenMode.ReadOnly,0);
+        foreach (string[] combos in new string[][] { [], ["C"] })
+        {
+            comboSets.Clear();
+            Assert.Equal(7, ResultDisplay.WithSettings(session,new([],combos,null,null,null,null),()=>7));
+            // Asking for none changes nothing. Asking for one selects it, then puts back nothing selected.
+            Assert.Equal(combos.Length == 0 ? [] : new[] { "C", "" }, comboSets.Select(s => s.Single()));
+        }
+        Assert.Equal(new[] {"A"},cases);
+        Assert.Equal(ModelIntegrity.Ready, session.Integrity);
+    }
+
+    [Fact]
     public void FailedDisplayRestorationMarksSessionUncertainAndPreservesOriginalFailure()
     {
         var db = new Mock<cDatabaseTables>();
