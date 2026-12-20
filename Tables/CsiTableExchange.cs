@@ -14,6 +14,7 @@ internal static class CsiTableExchange
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        options = options?.Normalized();
         if (!Enum.IsDefined(mode)) throw new McpException("Unknown table read mode.");
         bool editing = mode == TableReadMode.ForEditing;
         if (editing) session.RequireEditAccess();
@@ -22,7 +23,7 @@ internal static class CsiTableExchange
             throw new McpException("valueFields and locationFields require a ByCase or AcrossCases envelope.");
         ValidateSelection(session, tableKeys, editing);
         if (options?.Active == true)
-            return ResultDisplay.WithSettings(session, options, () => ExportFiles(session, directory, tableKeys, false, options, cancellationToken));
+            return ResultDisplay.WithSettings(session, options, resolved => ExportFiles(session, directory, tableKeys, false, resolved, cancellationToken));
         return ExportFiles(session, directory, tableKeys, editing, null, cancellationToken);
     }
 

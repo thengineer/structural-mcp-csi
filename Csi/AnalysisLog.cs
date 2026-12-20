@@ -8,7 +8,7 @@ public sealed record AnalysisMessage(string Type, string Message, string? LoadCa
     string? ElementName, string? RunSerial, string? RunTag, string? Timestamp);
 public sealed record AnalysisRunResult(int? ReturnCode, string Outcome, bool SolverCompleted, bool LogFresh,
     string LogPath, AnalysisCaseStatus[] Cases, SolverDiagnostic[] Diagnostics, string? Detail,
-    AnalysisMessage[] Messages, string[]? RequestedCases);
+    AnalysisMessage[] Messages, string[]? RequestedCases, string[]? UnfinishedCases = null);
 
 internal sealed record LogStamp(long Length, DateTime LastWriteUtc, string Hash);
 internal sealed record ParsedAnalysisLog(bool Complete, SolverDiagnostic[] Diagnostics);

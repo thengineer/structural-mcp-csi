@@ -8,7 +8,8 @@ public enum OpenMode { ReadOnly, ReadOnlyWithAnalysis, ReadWrite }
 [JsonConverter(typeof(JsonStringEnumConverter<TableReadMode>))]
 public enum TableReadMode { Display, ForEditing }
 
-public sealed record AnalysisCaseStatus(string CaseName, string Status);
+// Run: the case's Run / Do Not Run flag; null when CSI does not report it.
+public sealed record AnalysisCaseStatus(string CaseName, string Status, bool? Run = null);
 public sealed record ResultSelections(string[] Cases, string[] Combos, string[] Groups);
 public sealed record TableInfo(string TableKey, string DisplayName);
 public sealed record TableField(string FieldKey, string DisplayName, string? Units, bool? IsImportable);

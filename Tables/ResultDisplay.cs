@@ -12,6 +12,18 @@ internal sealed record ResultOptions(string[]? Cases, string[]? Combos, string[]
     ResultEnvelope? Envelope, string[]? ValueFields, string[]? LocationFields)
 {
     public bool Active => Cases != null || Combos != null || Groups != null || Envelope != null || ValueFields != null || LocationFields != null;
+
+    /// <summary>
+    /// Reads an empty list as "not given", so a client that sends [] for an unused filter leaves
+    /// the model's own selection alone. Cases and combinations count together: naming either one
+    /// still deselects the other.
+    /// </summary>
+    public ResultOptions Normalized() => this with
+    {
+        Cases = Cases is { Length: > 0 } || Combos is { Length: > 0 } ? Cases : null,
+        Combos = Cases is { Length: > 0 } || Combos is { Length: > 0 } ? Combos : null,
+        Groups = Groups is { Length: > 0 } ? Groups : null
+    };
 }
 
 internal static class ResultDisplay
@@ -43,7 +55,8 @@ internal static class ResultDisplay
 
     // Display selections belong to the model, even for a read-only table query.
     // Restore each change in reverse order, including when a later setting or export fails.
-    public static T WithSettings<T>(CsiSession session, ResultOptions options, Func<T> export)
+    // The export receives the options with case and combination patterns resolved to model names.
+    public static T WithSettings<T>(CsiSession session, ResultOptions options, Func<ResultOptions, T> export)
     {
         session.RequireKnownIntegrity();
         var m = session.SapModel;
@@ -60,8 +73,10 @@ internal static class ResultDisplay
             {
                 var cases = options.Cases ?? [];
                 var combos = options.Combos ?? [];
-                if (cases.Length > 0) Validate(cases, CaseNames(m), "case");
-                if (combos.Length > 0) Validate(combos, ComboNames(m), "combination");
+                if (cases.Length > 0) cases = NameSelection.Resolve(cases, CaseNames(m), "case");
+                if (combos.Length > 0) combos = NameSelection.Resolve(combos, ComboNames(m), "combination");
+                options = options with { Cases = cases, Combos = combos };
+                RequireResults(session, cases, combos);
                 Select(cases, db.GetLoadCasesSelectedForDisplay, db.SetLoadCasesSelectedForDisplay, "cases", restore);
                 Select(combos, db.GetLoadCombinationsSelectedForDisplay, db.SetLoadCombinationsSelectedForDisplay, "combinations", restore);
             }
@@ -74,7 +89,7 @@ internal static class ResultDisplay
                     SetBuildingSteps(db, restore);
                 else SetGeneralSteps(db, restore);
             }
-            return export();
+            return export(options);
         }, () =>
         {
             var errors = new List<Exception>();
@@ -90,6 +105,21 @@ internal static class ResultDisplay
                 throw new McpException(detail, new AggregateException(errors));
             }
         }, "CSI display settings could not be restored");
+    }
+
+    // An export of cases that never ran is empty or fails inside CSI with a bare return code.
+    // Say why instead. A case that did not finish keeps the results of its completed steps.
+    private static void RequireResults(CsiSession session, string[] cases, string[] combos)
+    {
+        if (cases.Length == 0 || combos.Length > 0) return;
+        AnalysisCaseStatus[] statuses;
+        try { statuses = session.ReadCaseStatus(); }
+        catch (Exception) { return; /* CSI decides when the status is unavailable. */ }
+        var idle = cases.Select(name => statuses.FirstOrDefault(s => s.CaseName == name))
+            .Where(s => s?.Status is "Not run" or "Could not start").ToArray();
+        if (idle.Length < cases.Length) return;
+        throw new McpException("No results: " + string.Join(", ", idle.Select(s => $"'{s!.CaseName}' ({s.Status})")) +
+            ". Run with run_analysis first.");
     }
 
     private static void Validate(string[] requested, string[] available, string kind)

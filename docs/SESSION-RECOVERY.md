@@ -40,9 +40,15 @@ available, except operations that need to change settings or stage table edits.
    additional save. The latter discards unsaved changes; it cannot undo earlier
    solver saves, `add_geometry` saves, or other already-persisted writes. Reopen the model for further work.
 
-`run_analysis` returns CSI return code, all case statuses, configured cases,
+`run_analysis` runs the cases flagged in the model, or only the `cases` it is given;
+for a chosen subset it changes the model's run flags and puts them back after the run
+(a flag it cannot put back makes the session uncertain). It returns CSI return code, all case statuses and run flags, configured cases,
 fresh `.LOG` completion and diagnostics, and newly observed Analysis Messages
-when available. `refresh_analysis` rechecks those sources without rerunning the
+when available. A run in which some requested cases did not finish has outcome
+`Incomplete` and lists them in `unfinishedCases`. That is a known state, not an
+uncertain one, provided this run wrote a solver log and CSI reports a status for
+every requested case: the session stays usable, finished cases can be exported,
+and an unfinished case keeps the results of the steps it completed. `refresh_analysis` rechecks those sources without rerunning the
 solver; verified completion can clear an analysis-only uncertain state. A solver
 completion marker does not guarantee engineering validity. Review warnings and errors.
 

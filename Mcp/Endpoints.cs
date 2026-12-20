@@ -48,9 +48,9 @@ public sealed class ModelTools(CsiSessions sessions)
         sessions.OpenAsync(installationId, modelPath, mode, visible,
             (plan, token) => UpgradeConfirmation.RequestAsync(server, plan, upgrade, upgradeCopyPath, token), cancellationToken);
 
-    [McpServerTool(Name = "run_analysis", ReadOnly = false, Destructive = true), Description("Run analysis cases -> return code, case statuses, solver log completion + warnings/errors (check even on success). Needs ReadOnlyWithAnalysis or ReadWrite.")]
-    public Task<AnalysisRunResult> RunAnalysisAsync(Guid sessionId, CancellationToken cancellationToken = default) =>
-        sessions.InvokeAsync(sessionId, session => session.RunAnalysis(), cancellationToken);
+    [McpServerTool(Name = "run_analysis", ReadOnly = false, Destructive = true), Description("Run analysis -> return code, case statuses + run flags, solver log completion + warnings/errors (check even on success). Outcome Incomplete = unfinishedCases did not finish, session stays usable. cases: run only these (names or * wildcard; model's run flags restored after); omitted or [] = cases flagged in model, flags untouched. Needs ReadOnlyWithAnalysis or ReadWrite.")]
+    public Task<AnalysisRunResult> RunAnalysisAsync(Guid sessionId, string[]? cases = null, CancellationToken cancellationToken = default) =>
+        sessions.InvokeAsync(sessionId, session => session.RunAnalysis(cases), cancellationToken);
 
     [McpServerTool(Name = "refresh_analysis", ReadOnly = true, Destructive = false), Description("Recheck case statuses + solver log of session's last run, no rerun. Clears analysis-only Uncertain state if completion verified.")]
     public Task<AnalysisRunResult> RefreshAnalysisAsync(Guid sessionId, CancellationToken cancellationToken = default) =>
@@ -111,7 +111,7 @@ public sealed class DatabaseTools(CsiSessions sessions)
     public Task<ResultSelections> ListResultSelectionsAsync(Guid sessionId, CancellationToken cancellationToken = default) =>
         sessions.InvokeAsync(sessionId, session => ResultDisplay.ListSelections(session.SapModel), cancellationToken);
 
-    [McpServerTool(Name = "read_database", ReadOnly = false, Destructive = true), Description("Export tables to CSVs in directory. ForEditing needs ReadWrite; new points/frames/areas -> add_geometry, not connectivity tables. Display filters: cases/combos exact names (giving one excludes the other), groups = union, envelope None = each step, ByCase/AcrossCases = component min/max + governing case/step, omitted = CSI display options. Other result schemas: set valueFields + locationFields ([] = global).")]
+    [McpServerTool(Name = "read_database", ReadOnly = false, Destructive = true), Description("Export tables to CSVs in directory. ForEditing needs ReadWrite; new points/frames/areas -> add_geometry, not connectivity tables. Display filters: cases/combos names or * wildcard (giving one excludes the other; omitted or [] = model's selection), groups = union, envelope None = each step, ByCase/AcrossCases = component min/max + governing case/step, omitted = CSI display options. Other result schemas: set valueFields + locationFields ([] = global).")]
     public Task<TableExport[]> ReadDatabaseAsync(Guid sessionId, string directory, string[] tableKeys,
         TableReadMode mode = TableReadMode.Display, string[]? cases = null, string[]? combos = null, string[]? groups = null,
         ResultEnvelope? envelope = null, string[]? valueFields = null, string[]? locationFields = null, CancellationToken cancellationToken = default) =>
