@@ -8,7 +8,7 @@ namespace CsiMcp;
 
 internal static class CsiTableExchange
 {
-    private sealed record PendingTable(string Key, string Path, int Version, TableData Data, TableField[] Fields);
+    private sealed record PendingTable(string Key, string Path, int Version, TableData Before, TableData Data, TableField[] Fields);
 
     public static TableExport[] ReadDatabase(CsiSession session, string directory, string[] tableKeys, TableReadMode mode, ResultOptions? options = null,
         CancellationToken cancellationToken = default)
@@ -106,7 +106,7 @@ internal static class CsiTableExchange
                 throw new McpException($"'{key}': the CSV leaves out {leftOut.Count} existing row{(leftOut.Count == 1 ? "" : "s")}{shown}, which would delete " +
                     $"{(leftOut.Count == 1 ? "it" : "them")}. Nothing was applied. Keep the exported rows and add or edit, or set deleteMissingRows=true to delete.");
             }
-            pending.Add(new(key, path, version, submitted, fields));
+            pending.Add(new(key, path, version, current, submitted, fields));
         }
 
         string logPath = Path.Combine(folder, $"csi-import-{Guid.NewGuid():N}.log");
@@ -147,7 +147,6 @@ internal static class CsiTableExchange
         // After commit begins, finish read-back even if the client cancels. The
         // model may already be changed and its actual outcome must be recorded.
         bool outcomeKnown = false;
-        var retainedNotes = new List<string>();
         try
         {
             Exception? applyFailure = null;
@@ -162,6 +161,7 @@ internal static class CsiTableExchange
             var verified = new List<string>();
             var unverified = new List<string>();
             var skipped = new List<SkippedImportRows>();
+            var differences = new List<TableDifference>();
             foreach (var item in pending)
             {
                 try
@@ -173,13 +173,13 @@ internal static class CsiTableExchange
                         continue;
                     }
                     logFile.WriteLine($"Read-back differs for '{item.Key}' (submitted {item.Data.RowCount}, read back {actual.RowCount} rows).");
-                    if (RetainedRows(item.Data, actual, item.Fields) is { Length: > 0 } retained)
+                    // Rows CSI kept or added on its own leave a known state: every submitted row is in the model.
+                    if (ExtraRows(item.Before, item.Data, actual, item.Fields) is { } extra)
                     {
-                        var labels = RowLabels(actual, retained);
-                        logFile.WriteLine($"All submitted rows are present; CSI kept {retained.Length} row{(retained.Length == 1 ? "" : "s")} the edit left out: {string.Join(", ", labels)}.");
-                        string shown = string.Join(", ", labels.Take(10)) + (labels.Length > 10 ? $" and {labels.Length - 10} more" : "");
-                        retainedNotes.Add($" '{item.Key}': all submitted rows are present, but CSI kept {retained.Length} row{(retained.Length == 1 ? "" : "s")} the edit left out ({shown})." +
-                            " CSI keeps rows it cannot delete, such as items still in use or built-in defaults (see the warnings in the log).");
+                        logFile.WriteLine($"All submitted rows are present. CSI kept {extra.Kept.Length} row(s) the edit left out: {string.Join(", ", extra.Kept)}. " +
+                            $"CSI added {extra.Added.Length} row(s): {string.Join(", ", extra.Added)}.");
+                        differences.Add(new(item.Key, Capped(extra.Kept, 10, ""), Capped(extra.Added, 10, "")));
+                        continue;
                     }
                     if (item.Key == "Load Pattern Definitions - Auto Seismic - User Coefficient")
                     {
@@ -198,11 +198,13 @@ internal static class CsiTableExchange
                 throw new McpException($"CSI apply was interrupted. Verified {verified.Count} of {pending.Count} tables. See {logPath} before retrying.", applyFailure);
             outcomeKnown = code == 0 && fatal == 0 && errors == 0 && unverified.Count == 0;
             if (outcomeKnown) session.MarkModified();
-            return new(code, fatal, errors, warnings, info, logPath, verified.ToArray(), unverified.ToArray(), skipped.ToArray());
+            var messages = ImportWarnings(log);
+            return new(code, fatal, errors, warnings, info, logPath, verified.ToArray(), unverified.ToArray(), skipped.ToArray(),
+                differences.Count > 0 ? differences.ToArray() : null, messages.Length > 0 ? Capped(messages, 20, " in the import log") : null);
         }
         finally
         {
-            if (!outcomeKnown) session.MarkUncertain($"Table apply outcome was not fully verified.{string.Concat(retainedNotes)} See '{logPath}'.");
+            if (!outcomeKnown) session.MarkUncertain($"Table apply outcome was not fully verified. See '{logPath}'.");
         }
     }
 
@@ -351,6 +353,67 @@ internal static class CsiTableExchange
             unclaimed.RemoveAt(index);
         }
         return unclaimed.ToArray();
+    }
+
+    /// <summary>
+    /// For a read-back that holds every submitted row plus others: the other rows, split into
+    /// those CSI kept (identical to a row from before the apply) and those CSI added on its own.
+    /// Null when the difference is anything else, including a kept row whose content changed.
+    /// </summary>
+    internal static (string[] Kept, string[] Added)? ExtraRows(TableData before, TableData submitted, TableData actual, TableField[] fields)
+    {
+        if (!before.FieldKeys.SequenceEqual(actual.FieldKeys) || RetainedRows(submitted, actual, fields) is not { } extra) return null;
+        int width = actual.FieldKeys.Length, id = IdColumn(actual);
+        var measured = MeasuredColumns(actual, fields);
+        if (id < 0)
+        {
+            // Without an identifier row order can carry meaning, so the submitted rows must still be in order.
+            var claimed = Enumerable.Range(0, actual.RowCount).Except(extra).ToArray();
+            for (int row = 0; row < submitted.RowCount; row++)
+                if (!SameRow(submitted, row, actual, claimed[row], measured, -1)) return null;
+        }
+        var earlier = Enumerable.Range(0, before.RowCount).ToList();
+        var kept = new List<int>();
+        var added = new List<int>();
+        foreach (int row in extra)
+        {
+            int index = earlier.FindIndex(old => SameRow(before, old, actual, row, measured, -1));
+            if (index >= 0)
+            {
+                earlier.RemoveAt(index);
+                kept.Add(row);
+                continue;
+            }
+            // Same identifier as before but other content: CSI changed a row nobody submitted.
+            string key = id >= 0 ? actual.Cells[row * width + id] : "";
+            if (key.Length > 0 && earlier.Any(old => before.Cells[old * width + id] == key)) return null;
+            added.Add(row);
+        }
+        return (RowLabels(actual, kept.ToArray()), RowLabels(actual, added.ToArray()));
+    }
+
+    private static string[] Capped(string[] items, int limit, string where) =>
+        items.Length <= limit ? items : [.. items.Take(limit), $"and {items.Length - limit} more{where}"];
+
+    /// <summary>The warning messages of a CSI import log, each prefixed with its table when CSI names one.</summary>
+    internal static string[] ImportWarnings(string log)
+    {
+        var lines = log.Split('\n').Select(line => line.Trim()).ToArray();
+        var found = new List<string>();
+        for (int i = 0; i < lines.Length; i++)
+        {
+            if (!lines[i].StartsWith("*** Warning Message", StringComparison.Ordinal)) continue;
+            string table = "";
+            var text = new List<string>();
+            for (; i + 1 < lines.Length && lines[i + 1].Length > 0 && !lines[i + 1].StartsWith("***", StringComparison.Ordinal); i++)
+            {
+                const string label = "Table name:";
+                if (lines[i + 1].StartsWith(label, StringComparison.Ordinal)) table = lines[i + 1][label.Length..].Trim() + ": ";
+                else text.Add(lines[i + 1]);
+            }
+            if (text.Count > 0) found.Add(table + string.Join(" ", text));
+        }
+        return found.ToArray();
     }
 
     internal static bool Matches(TableData expected, TableData actual, TableField[] fields)

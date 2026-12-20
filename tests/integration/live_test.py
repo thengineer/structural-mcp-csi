@@ -32,6 +32,7 @@ PROFILES = {
         "template": {"type": "frame2D", "frameType": "PortalFrame", "stories": 1, "storyHeight": 3.5,
                      "bays": 1, "bayWidth": 6},
         "frame_table": "Connectivity - Frame",
+        "material_table": "Material Properties 01 - General",
         "section_table": "Frame Section Assignments",
         "new_beam": ((0, 5, 3.5), (6, 5, 3.5)),
         "pattern_type_field": "DesignType",
@@ -42,6 +43,7 @@ PROFILES = {
         "template": {"type": "steelDeck", "stories": 2, "typicalStoryHeight": 3.5, "bottomStoryHeight": 4,
                      "gridLinesX": 3, "gridLinesY": 3, "spacingX": 6, "spacingY": 6},
         "frame_table": "Beam Object Connectivity",
+        "material_table": "Material Properties - General",
         "section_table": "Frame Assignments - Section Properties",
         "new_beam": ((0, 3, 4), (6, 3, 4)),
         "pattern_type_field": "Type",
@@ -305,6 +307,36 @@ def table_edit_round_trip(s):
     s.close(session, saveChanges=False)
 
 
+def rows_csi_keeps(s):
+    """Delete materials that are still in use: CSI keeps them, and the session stays usable."""
+    session = s.new_template_model("kept")
+    table = s.profile["material_table"]
+    directory, path, rows = s.read_table(session, table, mode="ForEditing")
+    check(len(rows) > 1, f"Template has too few materials: {rows}")
+    with open(path, "rb") as file:
+        had_bom = file.read(3) == b"\xef\xbb\xbf"
+    with open(path, "w", encoding="utf-8-sig" if had_bom else "utf-8", newline="") as file:
+        writer = csv.DictWriter(file, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows[:1])
+    result = s.call("apply_database", sessionId=session, directory=directory, tableKeys=[table], deleteMissingRows=True)
+    check(result["fatalErrors"] == 0 and result["errors"] == 0 and not result["unverifiedTableKeys"], f"Apply: {result}")
+    differences = result.get("tablesWithDifferences") or []
+    check(len(differences) == 1 and differences[0]["tableKey"] == table, f"No differences reported: {result}")
+    name = next(iter(rows[0]))
+    before = {row[name] for row in rows[1:]}
+    kept = set(differences[0]["rowsKeptByCsi"])
+    check(kept and kept <= before, f"Kept rows {kept} are not rows from before the apply {before}")
+    check(not set(differences[0]["rowsAddedByCsi"]) & before, f"Added rows existed before: {differences[0]}")
+    warnings = result.get("csiWarnings") or []
+    check(all(any(label in text for text in warnings) for label in kept), f"No warning names {kept}: {warnings}")
+    _, _, after = s.read_table(session, table)
+    check({row[name] for row in after} == {rows[0][name]} | kept | set(differences[0]["rowsAddedByCsi"]), f"Read-back: {after}")
+    state = next(item for item in s.server.tool("list_sessions") if item["sessionId"] == session)
+    check(state["integrity"] == "Modified", f"Session is {state['integrity']}: {state.get('integrityDetail')}")
+    s.close(session, saveChanges=False)
+
+
 def analysis_and_results(s):
     """Run analysis, check case status, read reactions, refresh, unlock."""
     session = s.new_template_model("analysis")
@@ -422,6 +454,7 @@ SCENARIOS = [
     ("lifecycle", lifecycle, {"SAP2000", "ETABS"}),
     ("geometry-tables", geometry_is_visible_to_tables, {"SAP2000", "ETABS"}),
     ("table-edit", table_edit_round_trip, {"SAP2000", "ETABS"}),
+    ("kept-rows", rows_csi_keeps, {"SAP2000", "ETABS"}),
     ("analysis", analysis_and_results, {"SAP2000", "ETABS"}),
     ("case-selection", run_chosen_cases, {"SAP2000", "ETABS"}),
     ("result-selection", results_by_case_and_combination, {"ETABS"}),
