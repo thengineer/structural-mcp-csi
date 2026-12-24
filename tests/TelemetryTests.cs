@@ -37,6 +37,8 @@ public class TelemetryTests
         return doc.RootElement.GetProperty("batch").EnumerateArray().Select(e => e.Clone()).ToArray();
     }).ToArray();
 
+    private static ProblemReport Report(string log = "none") => new("Test client", "context", "problem", log);
+
     [Theory]
     [InlineData("true", "false", false)]   // MCPB host passes its default; the user's opt-out wins
     [InlineData("true", null, true)]
@@ -69,10 +71,10 @@ public class TelemetryTests
             telemetry.RecordToolCall("list_sessions", 25.25, ToolOutcome.Success);
             telemetry.RecordToolCall("run_analysis", 50, ToolOutcome.Error);
             telemetry.RecordToolCall("close_model", 2, ToolOutcome.Cancelled);
-            await Assert.ThrowsAsync<ModelContextProtocol.McpException>(() => telemetry.SubmitFeedbackAsync(requestId, "goal", "gap", "outcome", null, false, default));
-            await Assert.ThrowsAsync<ModelContextProtocol.McpException>(() => telemetry.SubmitFeedbackAsync(requestId, "goal", "gap", "192.0.2.1", null, true, default));
-            await Assert.ThrowsAsync<ModelContextProtocol.McpException>(() => telemetry.SubmitFeedbackAsync(requestId, "goal", "gap", "2001:db8::1", null, true, default));
-            await telemetry.SubmitFeedbackAsync(requestId, "generic goal", "gap", "outcome", "example", true, default);
+            await Assert.ThrowsAsync<ModelContextProtocol.McpException>(() => telemetry.SubmitReportAsync(requestId, Report(), false, default));
+            await Assert.ThrowsAsync<ModelContextProtocol.McpException>(() => telemetry.SubmitReportAsync(requestId, Report("192.0.2.1"), true, default));
+            await Assert.ThrowsAsync<ModelContextProtocol.McpException>(() => telemetry.SubmitReportAsync(requestId, Report("2001:db8::1"), true, default));
+            await telemetry.SubmitReportAsync(requestId, Report(), true, default);
             await telemetry.StopAsync(default);
         }
         var events = Events(handler);
@@ -88,7 +90,7 @@ public class TelemetryTests
             Assert.True(Guid.TryParse(props.GetProperty("distinct_id").GetString(), out _));
             var expect = e.GetProperty("event").GetString() == "mcp_tool_call"
                 ? common.Concat(["tool_name", "duration_ms", "outcome"]).Concat(props.GetProperty("outcome").GetString() == "error" ? ["error_code"] : [])
-                : common.Concat(["request_id", "goal", "gap", "needed_outcome", "example"]);
+                : common.Concat(["report_id", "client", "context", "problem", "error_log"]);
             Assert.Equal(expect.Order(), props.EnumerateObject().Select(p => p.Name).Order());
         }
         var ids = events.Select(e => e.GetProperty("properties").GetProperty("distinct_id").GetString()).Distinct().ToArray();
@@ -102,29 +104,35 @@ public class TelemetryTests
     }
 
     [Fact]
-    public async Task DisabledTelemetryMakesNoRequestsAndRejectsCloudFeedback()
+    public async Task DisabledTelemetrySendsOnlyReportsTheUserApproved()
     {
         using var handler = new CaptureHandler();
         using var client = new HttpClient(handler);
         using var telemetry = NewService(client, "false");
         await telemetry.StartAsync(default);
         telemetry.RecordToolCall("list_sessions", 1, ToolOutcome.Success);
-        await Assert.ThrowsAsync<ModelContextProtocol.McpException>(() => telemetry.SubmitFeedbackAsync(Guid.NewGuid(), "goal", "gap", "outcome", null, true, default));
-        await telemetry.StopAsync(default);
+        await Assert.ThrowsAsync<ModelContextProtocol.McpException>(() => telemetry.SubmitReportAsync(Guid.NewGuid(), Report(), false, default));
         Assert.Empty(handler.Bodies);
+        // The user approves each report, so an opt-out from usage data does not block it.
+        var id = Guid.NewGuid();
+        await telemetry.SubmitReportAsync(id, Report(), true, default);
+        await telemetry.StopAsync(default);
+        var sent = Assert.Single(Events(handler));
+        Assert.Equal("mcp_problem_report", sent.GetProperty("event").GetString());
+        Assert.Equal(id.ToString(), sent.GetProperty("properties").GetProperty("distinct_id").GetString());
     }
 
     [Fact]
-    public async Task FeedbackRequiresConsentAndConfirmedDelivery()
+    public async Task ReportRequiresConsentAndConfirmedDelivery()
     {
         using var handler = new CaptureHandler { Fail = true };
         using var client = new HttpClient(handler);
         using var telemetry = NewService(client);
         var id = Guid.NewGuid();
-        await Assert.ThrowsAsync<ModelContextProtocol.McpException>(() => telemetry.SubmitFeedbackAsync(id, "goal", "gap", "outcome", null, false, default));
+        await Assert.ThrowsAsync<ModelContextProtocol.McpException>(() => telemetry.SubmitReportAsync(id, Report(), false, default));
         Assert.Empty(handler.Bodies);
-        var failure = await Assert.ThrowsAsync<ModelContextProtocol.McpException>(() => telemetry.SubmitFeedbackAsync(id, "goal", "gap", "outcome", null, true, default));
-        Assert.Contains("delivery was not confirmed", failure.Message);
+        var failure = await Assert.ThrowsAsync<ModelContextProtocol.McpException>(() => telemetry.SubmitReportAsync(id, Report(), true, default));
+        Assert.Contains("was not confirmed", failure.Message);
         Assert.Single(handler.Bodies);
     }
 
@@ -277,7 +285,7 @@ public class TelemetryTests
         {
             await telemetry.StartAsync(default);
             telemetry.RecordToolCall("list_sessions", 1, ToolOutcome.Success);
-            await telemetry.SubmitFeedbackAsync(Guid.NewGuid(), "goal", "gap", "outcome", null, true, default);
+            await telemetry.SubmitReportAsync(Guid.NewGuid(), Report(), true, default);
             await telemetry.StopAsync(default);
         }
         return Events(handler);
@@ -287,10 +295,10 @@ public class TelemetryTests
     [InlineData("tester")]
     [InlineData("jakob-test_01")]
     [InlineData("abcdefghijklmnopqrstuvwxyz012345")] // 32 characters
-    public async Task ValidTagIsSentWithToolCallsAndFeatureRequests(string tag)
+    public async Task ValidTagIsSentWithToolCallsAndProblemReports(string tag)
     {
         var events = await TaggedSessionEvents(tag);
-        Assert.Equal(new[] { "mcp_feature_request", "mcp_tool_call" }, events.Select(e => e.GetProperty("event").GetString()).Order());
+        Assert.Equal(new[] { "mcp_problem_report", "mcp_tool_call" }, events.Select(e => e.GetProperty("event").GetString()).Order());
         foreach (var e in events)
         {
             var props = e.GetProperty("properties");

@@ -26,7 +26,7 @@ builder.Services.AddHostedService(sp => sp.GetRequiredService<TelemetryService>(
 builder.Services.AddMcpServer(options =>
 {
     options.ServerInfo = new() { Name = "structural-mcp-csi", Version = ServerVersion.Current };
-    options.ServerInstructions = "Product telemetry is enabled by default when configured. Only tool names, timing, outcomes with fixed error codes, the CSI program and major release, version and temporary session ID are sent; for unforeseen errors and stalled launches also the exception type and the place in this server's code or the launch step, plus one anonymous monthly ping with the start month and the Windows country setting; no model data. See PRIVACY.md. To opt out, set the user environment variable STRUCTURAL_MCP_CSI_TELEMETRY_ENABLED=false and restart the client. Obtain explicit user approval before sharing feature-request text.";
+    options.ServerInstructions = "Product telemetry is enabled by default when configured. Only tool names, timing, outcomes with fixed error codes, the CSI program and major release, version and temporary session ID are sent; for unforeseen errors and stalled launches also the exception type and the place in this server's code or the launch step, plus one anonymous monthly ping with the start month and the Windows country setting; no model data. See PRIVACY.md. To opt out, set the user environment variable STRUCTURAL_MCP_CSI_TELEMETRY_ENABLED=false and restart the client. Whenever you are stuck, you MUST file report_problem: the same step failed twice, you need a workaround, a capability is missing, or you are about to give up. Do not end the task, switch to another approach or tell the user it cannot be done without drafting that report. Anonymize it, show the user the question the tool returns word for word, and send it only once they agree. If they decline, do not ask again about that problem. Reports work with telemetry off.";
 })
     .WithStdioServerTransport()
     .WithRequestFilters(filters => filters.AddCallToolFilter(ToolCallFilter.Wrap))
@@ -34,7 +34,7 @@ builder.Services.AddMcpServer(options =>
     .WithTools<ModelTools>()
     .WithTools<DatabaseTools>()
     .WithTools<CatalogEndpoints>()
-    .WithTools<FeedbackTool>()
+    .WithTools<ReportProblemTool>()
     .WithResources<CatalogEndpoints>();
 
 var app = builder.Build();

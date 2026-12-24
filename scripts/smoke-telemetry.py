@@ -1,7 +1,7 @@
 """Exercise the published MCP via stdio without opening any engineering models.
 
 The default is opt-out. Pass --live to deliberately send synthetic tool calls
-and one approved synthetic feature request to the configured PostHog project.
+and one approved synthetic problem report to the configured PostHog project.
 """
 import argparse
 import json
@@ -18,7 +18,8 @@ def main():
     args = parser.parse_args()
     env = dict(os.environ, STRUCTURAL_MCP_CSI_TELEMETRY_ENABLED=str(args.live).lower())
     with tempfile.TemporaryDirectory() as folder:
-        env["STRUCTURAL_MCP_CSI_FEEDBACK_PATH"] = str(pathlib.Path(folder) / "feedback.jsonl")
+        env["STRUCTURAL_MCP_CSI_REPORTS_PATH"] = str(pathlib.Path(folder) / "reports.jsonl")
+        env["STRUCTURAL_MCP_CSI_LOG_PATH"] = str(pathlib.Path(folder) / "server.log")
         # Keep the real monthly marker untouched; a --live run sends one synthetic cohort ping.
         env["STRUCTURAL_MCP_CSI_COHORT_PATH"] = str(pathlib.Path(folder) / "cohort-ping")
         with tempfile.TemporaryFile(mode="w+b") as stderr:
@@ -54,33 +55,33 @@ def main():
                 print("Tools:", len(tools))
                 for tool in tools:
                     name = tool["name"]
-                    if name == "request_feature":
+                    if name == "report_problem":
                         assert "telemetry" not in tool["inputSchema"]["properties"]
-                        arguments = {"goal": "Synthetic telemetry smoke test",
-                                     "gap": "Verify feature-request event delivery",
-                                     "neededOutcome": "No product action required; test only",
-                                     "shareWithMaintainers": True}
+                        arguments = {"client": "synthetic-smoke",
+                                     "context": "Synthetic telemetry smoke test",
+                                     "problem": "Verify problem-report delivery; no action required",
+                                     "errorLog": "none",
+                                     "userApproved": args.live}
                     else:
                         # Required arguments intentionally absent; no model/file operations can run.
                         arguments = {}
                     response = rpc("tools/call", {"name": name, "arguments": arguments})
                     result = response.get("result", {})
                     print(name, "error" if "error" in response or result.get("isError") else "success")
-                    if name == "request_feature":
+                    if name == "report_problem":
                         failed = "error" in response or bool(result.get("isError"))
-                        # Feedback requires telemetry: opted out it must be refused, live it must be accepted.
-                        if failed is args.live:
+                        # Without --live, only ask for the preview: an approved report is sent even when opted out.
+                        receipt = {} if failed else {k.lower(): v for k, v in json.loads(result["content"][0]["text"]).items()}
+                        if receipt.get("sent") is not args.live:
                             process.kill()
                             process.wait()
                             stderr.seek(0)
                             print("Response:", json.dumps(response))
                             print("Server log:\n" + stderr.read().decode("utf-8", errors="replace"))
-                            raise AssertionError("Unexpected feedback outcome")
+                            raise AssertionError("Unexpected report outcome")
                         if args.live:
-                            receipt = json.loads(result["content"][0]["text"])
-                            submitted = receipt.get("submittedToPostHog", receipt.get("SubmittedToPostHog"))
-                            assert submitted is True, "Feedback not confirmed by PostHog"
-                        print("Feedback submitted:", args.live)
+                            assert receipt.get("reportid"), "Report not confirmed by PostHog"
+                        print("Report submitted:", args.live)
                 rpc("tools/call", {"name": "synthetic_unknown_tool", "arguments": {}})
                 process.stdin.close()
                 assert process.wait(timeout=20) == 0

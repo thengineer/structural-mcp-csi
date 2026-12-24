@@ -24,7 +24,7 @@ internal static class ToolErrors
         "table_not_editable", "table_empty", "csi_api_missing", "executable_missing", "launch_failed", "process_exited", "version_check_failed",
         "copy_failed", "upgrade_save_failed", "initialize_failed", "template_failed", "table_export_failed", "apply_interrupted", "no_results",
         "object_add_failed", "readback_mismatch", "destination_unavailable", "model_in_use", "model_path_mismatch",
-        "save_failed", "window_unavailable", "screenshot_failed", "slab_dialog_failed", "approval_required", "not_anonymized", "telemetry_disabled", "delivery_failed"
+        "save_failed", "window_unavailable", "screenshot_failed", "slab_dialog_failed", "approval_required", "not_anonymized", "report_unavailable", "delivery_failed"
     }.ToFrozenSet(StringComparer.Ordinal);
 
     private const int SharingViolation = unchecked((int)0x80070020), LockViolation = unchecked((int)0x80070021);
@@ -78,6 +78,20 @@ internal static class ToolErrors
 
     // McpExceptions already carry text written for the agent. Translate everything else.
     internal static McpException Translate(Exception ex) => ex as McpException ?? new McpException(Describe(ex), ex);
+
+    /// <summary>
+    /// The error the agent sees: what happened, where the full error is, and the duty to report when stuck.
+    /// </summary>
+    internal static McpException ForAgent(Exception ex, string tool)
+    {
+        var readable = Translate(ex);
+        if (tool == "report_problem") return readable;
+        string text = readable.Message.TrimEnd();
+        if (!text.EndsWith('.')) text += ".";
+        if (LocalLog.Default.Path is { } log) text += $" Full error: '{log}'.";
+        text += " If this fails again or you are stuck, you MUST call report_problem before you go on or give up.";
+        return readable is McpProtocolException protocol ? new McpProtocolException(text, ex, protocol.ErrorCode) : new McpException(text, ex);
+    }
 
     private static string Describe(Exception ex) => Code(ex) switch
     {

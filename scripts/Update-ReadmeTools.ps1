@@ -32,7 +32,7 @@ $groups = [ordered]@{
         'list_result_selections'
     'Analysis' = 'run_analysis', 'refresh_analysis'
     'Design' = 'run_design', 'set_frame_design_procedure', 'set_steel_design_overwrites'
-    'Feedback' = 'request_feature'
+    'Problems' = 'report_problem'
 }
 
 if (-not $App) {
