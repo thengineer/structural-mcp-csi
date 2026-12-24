@@ -35,7 +35,7 @@ Every installation that started in the same month reports the same start month, 
 
 ## Problem reports
 
-When your AI assistant gets stuck, structural-mcp-csi tells it to draft a report with the `report_problem` tool. You can also ask for one. It is sent only if you approve the exact text, and only while usage data is turned on. It contains the name of your AI client and model, what the assistant was trying to do, what went wrong or was missing, the error log, the structural-mcp-csi version, the time and the random ID of the current run.
+When your AI assistant gets stuck, structural-mcp-csi tells it to draft a report with the `report_problem` tool. You can also ask for one. It is sent only if you approve the exact text. Because you decide about each one, this also works when usage data is turned off. It contains the name of your AI client and model, what the assistant was trying to do, what went wrong or was missing, the error log, the structural-mcp-csi version, the time, a random report ID and, if usage data is on, the random ID of the current run.
 
 The assistant must first replace file paths and the names of people, companies, projects and models with placeholders. structural-mcp-csi refuses a report in which it finds a file path, a model file name, an email or IP address, an access token, or your Windows user or computer name. It can't recognize every name, so read the text before you approve it. A copy of what was sent is saved on your computer in `%LOCALAPPDATA%\structural-mcp-csi\reports.jsonl`, which you can delete.
 
@@ -53,17 +53,17 @@ Run this once in PowerShell, then restart your AI client (or ask your AI agent t
 
 This works with every client and overrides any client setting. To turn it back on, run the same command with `'true'`.
 
-This stops all usage data, the monthly message and problem reports. The log on your computer is still written. structural-mcp-csi otherwise works exactly the same.
+This stops all usage data and the monthly message. Problem reports are separate: your assistant may still ask, and one is sent only if you say yes. The log on your computer is still written. structural-mcp-csi otherwise works exactly the same.
 
 ## Where data goes and how long it's kept
 
-Data is sent encrypted (HTTPS) to [PostHog Cloud EU](https://posthog.com/eu) at `eu.i.posthog.com`, which stores it for the maintainer. Blocking that address in a firewall also stops all usage data. It is deleted after 12 months, following [PostHog's retention schedule](https://posthog.com/docs/data/events-retention). Anonymous totals (for example, monthly installation counts) may be kept longer. The maintainer accesses the data from the United States; such transfers are covered by PostHog's data processing terms. See [PostHog's privacy information](https://posthog.com/privacy).
+Data is sent encrypted (HTTPS) to [PostHog Cloud EU](https://posthog.com/eu) at `eu.i.posthog.com`, which stores it for the maintainer. Blocking that address in a firewall also stops all usage data and problem reports. It is deleted after 12 months, following [PostHog's retention schedule](https://posthog.com/docs/data/events-retention). Anonymous totals (for example, monthly installation counts) may be kept longer. The maintainer accesses the data from the United States; such transfers are covered by PostHog's data processing terms. See [PostHog's privacy information](https://posthog.com/privacy).
 
 ## Your rights
 
 Where data protection law (such as the GDPR) applies, usage data is processed on the basis of the maintainer's legitimate interest in improving structural-mcp-csi (GDPR Article 6(1)(f)), and problem reports are sent with your consent. You can:
 
-- object to usage data or withdraw consent by turning it off (this does not affect data already sent);
+- object to usage data or withdraw consent by turning it off or by declining a report (this does not affect data already sent);
 - ask the maintainer to access, correct, delete, restrict or export your data;
 - complain to your data protection authority.
 

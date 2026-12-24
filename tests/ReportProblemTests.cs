@@ -68,16 +68,31 @@ public class ReportProblemTests
     }
 
     [Fact]
+    public async Task WithoutApprovalTheUserGetsTheWholeReportAndNothingIsSent()
+    {
+        // No address is configured, so any attempt to send would fail.
+        var options = new TelemetryOptions("false", null, null);
+        using var client = new HttpClient();
+        using var telemetry = new TelemetryService(options, new PostHogClient(client, options), NullLogger<TelemetryService>.Instance);
+        var receipt = await ReportProblemTool.ReportProblemAsync("Claude Code, Opus", "Adding beams", "It failed", "line one\nline two", telemetry);
+        Assert.False(receipt.Sent);
+        Assert.Null(receipt.ReportId);
+        foreach (string part in new[] { "Claude Code, Opus", "Adding beams", "It failed", "> **Error log:** line one\n> line two", "\"no\"" })
+            Assert.Contains(part, receipt.ShowUser!.ReplaceLineEndings("\n"));
+        var error = await Assert.ThrowsAsync<McpException>(() => ReportProblemTool.ReportProblemAsync("c", "c", "p", "none", telemetry, userApproved: true));
+        Assert.StartsWith("report_unavailable: ", error.Message);
+    }
+
+    [Fact]
     public void EveryErrorPointsToTheReportExceptWhereItCannotHelp()
     {
         var failure = new McpException("start_failed: No start");
-        string text = ToolErrors.ForAgent(failure, "open_model", reporting: true).Message;
+        string text = ToolErrors.ForAgent(failure, "open_model").Message;
         Assert.StartsWith("start_failed: No start. ", text);
         Assert.Contains("MUST call report_problem", text);
         Assert.Contains(LocalLog.Default.Path!, text);
-        Assert.DoesNotContain("report_problem", ToolErrors.ForAgent(failure, "open_model", reporting: false).Message);
-        Assert.Same(failure, ToolErrors.ForAgent(failure, "report_problem", reporting: true));
-        var protocol = Assert.IsType<McpProtocolException>(ToolErrors.ForAgent(new McpProtocolException("Unknown tool", McpErrorCode.InvalidParams), "unknown_tool", true));
+        Assert.Same(failure, ToolErrors.ForAgent(failure, "report_problem"));
+        var protocol = Assert.IsType<McpProtocolException>(ToolErrors.ForAgent(new McpProtocolException("Unknown tool", McpErrorCode.InvalidParams), "unknown_tool"));
         Assert.Equal(McpErrorCode.InvalidParams, protocol.ErrorCode);
         Assert.Contains("report_problem", protocol.Message);
     }

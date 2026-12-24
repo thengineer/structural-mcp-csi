@@ -61,7 +61,7 @@ def main():
                                      "context": "Synthetic telemetry smoke test",
                                      "problem": "Verify problem-report delivery; no action required",
                                      "errorLog": "none",
-                                     "userApproved": True}
+                                     "userApproved": args.live}
                     else:
                         # Required arguments intentionally absent; no model/file operations can run.
                         arguments = {}
@@ -70,8 +70,9 @@ def main():
                     print(name, "error" if "error" in response or result.get("isError") else "success")
                     if name == "report_problem":
                         failed = "error" in response or bool(result.get("isError"))
-                        # A report requires telemetry: opted out it must be refused, live it must be accepted.
-                        if failed is args.live:
+                        # Without --live, only ask for the preview: an approved report is sent even when opted out.
+                        receipt = {} if failed else {k.lower(): v for k, v in json.loads(result["content"][0]["text"]).items()}
+                        if receipt.get("sent") is not args.live:
                             process.kill()
                             process.wait()
                             stderr.seek(0)
@@ -79,8 +80,7 @@ def main():
                             print("Server log:\n" + stderr.read().decode("utf-8", errors="replace"))
                             raise AssertionError("Unexpected report outcome")
                         if args.live:
-                            receipt = json.loads(result["content"][0]["text"])
-                            assert receipt.get("reportId") or receipt.get("ReportId"), "Report not confirmed by PostHog"
+                            assert receipt.get("reportid"), "Report not confirmed by PostHog"
                         print("Report submitted:", args.live)
                 rpc("tools/call", {"name": "synthetic_unknown_tool", "arguments": {}})
                 process.stdin.close()

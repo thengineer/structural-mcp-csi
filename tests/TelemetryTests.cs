@@ -104,16 +104,22 @@ public class TelemetryTests
     }
 
     [Fact]
-    public async Task DisabledTelemetryMakesNoRequestsAndRejectsReports()
+    public async Task DisabledTelemetrySendsOnlyReportsTheUserApproved()
     {
         using var handler = new CaptureHandler();
         using var client = new HttpClient(handler);
         using var telemetry = NewService(client, "false");
         await telemetry.StartAsync(default);
         telemetry.RecordToolCall("list_sessions", 1, ToolOutcome.Success);
-        await Assert.ThrowsAsync<ModelContextProtocol.McpException>(() => telemetry.SubmitReportAsync(Guid.NewGuid(), Report(), true, default));
-        await telemetry.StopAsync(default);
+        await Assert.ThrowsAsync<ModelContextProtocol.McpException>(() => telemetry.SubmitReportAsync(Guid.NewGuid(), Report(), false, default));
         Assert.Empty(handler.Bodies);
+        // The user approves each report, so an opt-out from usage data does not block it.
+        var id = Guid.NewGuid();
+        await telemetry.SubmitReportAsync(id, Report(), true, default);
+        await telemetry.StopAsync(default);
+        var sent = Assert.Single(Events(handler));
+        Assert.Equal("mcp_problem_report", sent.GetProperty("event").GetString());
+        Assert.Equal(id.ToString(), sent.GetProperty("properties").GetProperty("distinct_id").GetString());
     }
 
     [Fact]

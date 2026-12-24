@@ -8,6 +8,8 @@ internal sealed class TelemetryOptions
     internal const string DefaultHost = "https://eu.i.posthog.com";
 
     internal bool Enabled { get; }
+    /// <summary>A valid destination is configured. Reports the user approves need only this, not telemetry.</summary>
+    internal bool CanReport { get; }
     internal string? ProjectKey { get; }
     internal Uri Endpoint { get; }
     // Opt-in label so a developer or tester can find and exclude their own usage; null unless valid.
@@ -21,9 +23,9 @@ internal sealed class TelemetryOptions
         string configuredHost = string.IsNullOrWhiteSpace(host) ? DefaultHost : host.Trim().TrimEnd('/');
         Endpoint = new Uri(DefaultHost + "/batch/");
         // Keep this release on the confirmed EU ingestion endpoint, and never accept an admin key.
-        Enabled = (string.IsNullOrWhiteSpace(enabled) || bool.TryParse(enabled, out bool value) && value)
-            && ProjectKey?.StartsWith("phc_", StringComparison.Ordinal) == true
+        CanReport = ProjectKey?.StartsWith("phc_", StringComparison.Ordinal) == true
             && string.Equals(configuredHost, DefaultHost, StringComparison.OrdinalIgnoreCase);
+        Enabled = CanReport && (string.IsNullOrWhiteSpace(enabled) || bool.TryParse(enabled, out bool value) && value);
     }
 
     internal static TelemetryOptions FromEnvironment()

@@ -113,12 +113,14 @@ public sealed class TelemetryService : IHostedService, IDisposable
 
     internal async Task SubmitReportAsync(Guid reportId, ProblemReport report, bool approved, CancellationToken cancellationToken)
     {
-        if (!Enabled) throw new ModelContextProtocol.McpException("telemetry_disabled: The report was not sent because usage data is turned off or not configured. Tell the user; they can post the anonymized text as a GitHub issue instead.");
-        // Checked before approval, so the user only ever sees text that can be sent.
+        // Not telemetry: the user approves each report, so an opt-out from usage data does not block it.
+        if (!_options.CanReport) throw new ModelContextProtocol.McpException("report_unavailable: Nothing was sent: this build has no address for reports. The user can post the same text as a GitHub issue instead.");
         report.Check();
-        if (!approved) throw new ModelContextProtocol.McpException("approval_required: Nothing was sent. Show the user this exact text, ask if you may send it, and call report_problem again with userApproved=true once they agree.");
+        if (!approved) throw new ModelContextProtocol.McpException("approval_required: Nothing was sent. The user has not approved this report.");
         var properties = CommonProperties();
         properties["report_id"] = reportId.ToString();
+        // Nothing else is sent when usage data is off, so do not let two reports from one run be linked either.
+        if (!Enabled) properties["distinct_id"] = reportId.ToString();
         properties["client"] = report.Client;
         properties["context"] = report.Context;
         properties["problem"] = report.Problem;

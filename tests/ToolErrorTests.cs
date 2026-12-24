@@ -276,8 +276,7 @@ public sealed class ToolErrorTests : IDisposable
         var (events, _, errors) = await CallFailingTools(false, new UnauthorizedAccessException("Access to the path 'C:\\x' is denied."));
         Assert.Empty(events);
         Assert.StartsWith("Access denied.", Assert.IsType<McpException>(errors[0]).Message);
-        // Reports need telemetry: do not send the agent of an opted-out user to a tool that must refuse.
-        Assert.DoesNotContain("report_problem", errors[0]!.Message);
+        Assert.Contains("MUST call report_problem", errors[0]!.Message);
     }
 
     [Fact]

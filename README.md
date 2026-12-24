@@ -94,7 +94,7 @@ Example prompts:
 
 **Problems**
 
-- `report_problem`: Report a problem to maintainers (EU PostHog).
+- `report_problem`: Report a problem to maintainers.
 <!-- tools:end -->
 
 </details>

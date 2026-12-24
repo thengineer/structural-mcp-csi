@@ -40,7 +40,7 @@ internal static class ToolCallFilter
             // Codes the server chose already say what happened. These stand for something unforeseen.
             if (errorCode is "unexpected_exception" or "csi_error" || LaunchTrace.StepCodes.Contains(errorCode)) detail = ErrorDetail.Of(ex);
             LocalLog.Default.Error(call, errorCode, Stopwatch.GetElapsedTime(start).TotalMilliseconds, ex);
-            throw ToolErrors.ForAgent(ex, name, reporting: sending);
+            throw ToolErrors.ForAgent(ex, name);
         }
         finally
         {

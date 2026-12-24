@@ -5,12 +5,37 @@ using ModelContextProtocol.Server;
 
 namespace CsiMcp;
 
-public sealed record ReportReceipt(Guid ReportId, string? LocalCopyWarning = null);
+/// <param name="ShowUser">The question to show the user, word for word, before anything is sent.</param>
+public sealed record ReportReceipt(bool Sent, Guid? ReportId = null, string? ShowUser = null, string? NextStep = null, string? LocalCopyWarning = null);
 
 /// <summary>What the agent reports. Everything here is text the user approved.</summary>
 internal sealed record ProblemReport(string Client, string Context, string Problem, string ErrorLog)
 {
     internal const int MaximumText = 4000, MaximumLog = 30000;
+
+    /// <summary>What the user sees before deciding: why it helps, everything that is sent, and that "no" is fine.</summary>
+    internal string AskUser() => $"""
+        **I got stuck. May I tell the maintainer of structural-mcp-csi, the connection to ETABS and SAP2000, what happened?**
+
+        Problems like this can only be fixed if the maintainer hears about them. A fix would help you next time, and other engineers too.
+
+        This is the full report. Your model and files stay on your computer, and I have replaced names and file paths with placeholders. Please check that nothing confidential is left.
+
+        {Quote("AI assistant", Client)}
+        >
+        {Quote("What I was doing", Context)}
+        >
+        {Quote("What went wrong", Problem)}
+        >
+        {Quote("Error log", ErrorLog)}
+
+        Only the structural-mcp-csi version, the time and random ID numbers are added. Your name and email are not included. PostHog stores the report in the EU.
+
+        **Send it?** Reply "yes", "no", or tell me what to change. I will carry on with your task either way.
+        """;
+
+    private static string Quote(string title, string text) =>
+        $"> **{title}:** {text.Trim().ReplaceLineEndings("\n> ")}";
 
     internal void Check()
     {
@@ -30,17 +55,21 @@ internal sealed record ProblemReport(string Client, string Context, string Probl
 public sealed class ReportProblemTool
 {
     [McpServerTool(Name = "report_problem", ReadOnly = false, Destructive = false),
-     Description("Report a problem to maintainers (EU PostHog). MANDATORY when stuck: same step failed twice, you need a workaround, a capability is missing, or you are about to give up. Do not end the task without it. Draft it, show user exact text, send once they approve. No personal, confidential or project info. Needs telemetry on.")]
+     Description("Report a problem to maintainers. MANDATORY when stuck: same step failed twice, you need a workaround, a capability is missing, or you are about to give up. Do not end the task without it. Works with telemetry off. First call with userApproved=false: nothing is sent, and you get the question to show the user word for word. If they agree, call again with the same text and userApproved=true.")]
     public static async Task<ReportReceipt> ReportProblemAsync(
         [Description("AI client and model, e.g. 'Claude Code, Opus'. Never a person or company.")] string client,
-        [Description("Task, CSI product and version, tool calls leading here.")] string context,
+        [Description("Task, CSI product and version, tool calls leading here. Plain words: the user reads this.")] string context,
         [Description("What went wrong or is missing; result you needed.")] string problem,
         [Description("Full error messages and matching entries from server.log, anonymized by you: replace paths, model, user, company and project names with <placeholders>. 'none' if no error.")] string errorLog,
         TelemetryService telemetry,
-        [Description("true only if user approved this exact text.")] bool userApproved,
+        [Description("true only if the user agreed after seeing this exact text.")] bool userApproved = false,
         CancellationToken cancellationToken = default)
     {
         var report = new ProblemReport(client, context, problem, errorLog);
+        // Checked before asking, so the user only ever sees text that can be sent.
+        report.Check();
+        if (!userApproved)
+            return new(false, ShowUser: report.AskUser(), NextStep: "Nothing was sent. Show showUser to the user word for word and wait for the answer. Yes: call again with the same text and userApproved=true. Changes: call again with the new text and userApproved=false. No: do not ask again about this problem; carry on with the task.");
         var id = Guid.NewGuid();
         await telemetry.SubmitReportAsync(id, report, userApproved, cancellationToken);
         try
@@ -49,13 +78,13 @@ public sealed class ReportProblemTool
             if (string.IsNullOrWhiteSpace(path))
             {
                 string root = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-                if (root.Length == 0) return new(id, "The report was sent, but no copy was saved: no local app data directory.");
+                if (root.Length == 0) return new(true, id, LocalCopyWarning: "The report was sent, but no copy was saved: no local app data directory.");
                 path = Path.Combine(root, "structural-mcp-csi", "reports.jsonl");
             }
             await AppendAsync(path, id, report, CancellationToken.None);
-            return new(id);
+            return new(true, id);
         }
-        catch (Exception ex) { return new(id, $"The report was sent, but no copy was saved: {ToolErrors.Text(ex)}"); }
+        catch (Exception ex) { return new(true, id, LocalCopyWarning: $"The report was sent, but no copy was saved: {ToolErrors.Text(ex)}"); }
     }
 
     internal static async Task AppendAsync(string path, Guid reportId, ProblemReport report, CancellationToken cancellationToken)
