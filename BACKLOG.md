@@ -77,7 +77,7 @@ Trade-offs to weigh first:
 - Publishing needs a nuget.org account, set up with Trusted Publishing.
 - The registry verifies ownership through an `mcp-name: io.github.thengineer/structural-mcp-csi` line in the package README.
 
-Until then, the README's "Install in VS Code" link (`vscode:mcp/install`) registers the winget-installed command.
+Until then, the README's "Install in VS Code" link (`vscode:mcp/install`) registers the command that `scripts/install.ps1` installs.
 
 **Acceptance check.** A win-x64 self-contained tool package installs and starts with `dnx` on a machine with only the .NET 10 SDK. Screenshots and dialog handling pass the integration tests. The registry entry lists both the `mcpb` and `nuget` packages, and VS Code installs the server from its gallery.
 
