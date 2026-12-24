@@ -87,7 +87,7 @@ The build copies this file alongside the executable and into the publish directo
 Environment variables override those values; missing or invalid configuration
 disables sending, and only the EU ingestion host is accepted. Do not use a
 personal/admin API key. See [PRIVACY.md](../PRIVACY.md) for data fields, opt-out,
-feedback approval and retention. Keep the privacy notice with any distribution.
+problem-report approval and retention. Keep the privacy notice with any distribution.
 
 ## Release
 

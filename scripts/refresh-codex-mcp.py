@@ -68,7 +68,7 @@ def refresh(process, thread_id=None):
     expected = {"open_model", "close_model", "search_table_names", "get_table_fields",
                 "read_database", "apply_database", "run_analysis", "take_screenshot",
                 "list_installations", "list_sessions", "model_info", "unlock_model",
-                "list_result_selections", "request_feature", "add_geometry", "run_design",
+                "list_result_selections", "report_problem", "add_geometry", "run_design",
                 "new_blank_model", "new_model_from_template", "get_model_version"}
     missing = expected.difference(names)
     if missing:

@@ -163,7 +163,7 @@ public sealed class ToolErrorTests : IDisposable
         string[] skip = ["bin", "obj", "tests", ".git", ".claude"];
         var sources = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true };
         // Codes chosen at run time: a wrapped failure's own code, and a text built up from a coded start.
-        string[] computed = ["$\"{(errorCode is null", "$\"{code}: ", "text);", "$\"{(code == \"other\"", "Describe(ex), ex)", "info.Properties.Count == 0 ? $\"invalid_input: "];
+        string[] computed = ["$\"{(errorCode is null", "$\"{code}: ", "text);", "text, ex)", "$\"{(code == \"other\"", "Describe(ex), ex)", "info.Properties.Count == 0 ? $\"invalid_input: "];
         var uncoded = root.EnumerateFiles("*.cs")
             .Concat(root.EnumerateDirectories().Where(d => !skip.Contains(d.Name, StringComparer.OrdinalIgnoreCase))
                 .SelectMany(d => d.EnumerateFiles("*.cs", sources)))
@@ -261,8 +261,9 @@ public sealed class ToolErrorTests : IDisposable
             new McpException("start_failed: ETABS-22 'C:\\a.edb': Start ETABS-22 failed (CSI return code 2)."),
             new InvalidCastException("boom"));
         Assert.All(errors, e => Assert.IsType<McpException>(e));
-        Assert.Equal(@"File not found: 'C:\Projects\Tower\tower.edb'.", errors[0]!.Message);
-        Assert.Equal("Unexpected InvalidCastException: boom", errors[2]!.Message);
+        Assert.StartsWith(@"File not found: 'C:\Projects\Tower\tower.edb'. Full error: '", errors[0]!.Message);
+        Assert.StartsWith("Unexpected InvalidCastException: boom. Full error: '", errors[2]!.Message);
+        Assert.All(errors, e => Assert.EndsWith("you MUST call report_problem before you go on or give up.", e!.Message));
         Assert.Equal(["file_not_found", "start_failed", "unexpected_exception"],
             events.Select(e => e.GetProperty("properties").GetProperty("error_code").GetString()!).ToArray());
         Assert.Equal(2, events[1].GetProperty("properties").GetProperty("csi_return_code").GetInt32());
@@ -275,6 +276,8 @@ public sealed class ToolErrorTests : IDisposable
         var (events, _, errors) = await CallFailingTools(false, new UnauthorizedAccessException("Access to the path 'C:\\x' is denied."));
         Assert.Empty(events);
         Assert.StartsWith("Access denied.", Assert.IsType<McpException>(errors[0]).Message);
+        // Reports need telemetry: do not send the agent of an opted-out user to a tool that must refuse.
+        Assert.DoesNotContain("report_problem", errors[0]!.Message);
     }
 
     [Fact]

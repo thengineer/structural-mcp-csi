@@ -111,39 +111,25 @@ public sealed class TelemetryService : IHostedService, IDisposable
         catch (ObjectDisposedException) { }
     }
 
-    internal async Task SubmitFeedbackAsync(Guid requestId, string goal, string gap, string neededOutcome, string? example, bool approved, CancellationToken cancellationToken)
+    internal async Task SubmitReportAsync(Guid reportId, ProblemReport report, bool approved, CancellationToken cancellationToken)
     {
-        if (!approved) throw new ModelContextProtocol.McpException("approval_required: Explicit user approval of the exact feedback text is required before submission.");
-        if (!Enabled) throw new ModelContextProtocol.McpException("telemetry_disabled: Feedback submission is disabled because telemetry is opted out or not configured.");
-        if (string.IsNullOrWhiteSpace(goal) || string.IsNullOrWhiteSpace(gap) || string.IsNullOrWhiteSpace(neededOutcome) ||
-            !CanShare(goal) || !CanShare(gap) || !CanShare(neededOutcome) || (example is not null && !CanShare(example)))
-            throw new ModelContextProtocol.McpException("invalid_input: Feedback must contain nonempty required fields, at most 4000 characters per field, and no detected IP addresses.");
+        if (!Enabled) throw new ModelContextProtocol.McpException("telemetry_disabled: The report was not sent because usage data is turned off or not configured. Tell the user; they can post the anonymized text as a GitHub issue instead.");
+        // Checked before approval, so the user only ever sees text that can be sent.
+        report.Check();
+        if (!approved) throw new ModelContextProtocol.McpException("approval_required: Nothing was sent. Show the user this exact text, ask if you may send it, and call report_problem again with userApproved=true once they agree.");
         var properties = CommonProperties();
-        properties["request_id"] = requestId.ToString();
-        properties["goal"] = goal;
-        properties["gap"] = gap;
-        properties["needed_outcome"] = neededOutcome;
-        if (example is not null) properties["example"] = example;
-        // Unlike best-effort usage metrics, feedback reports HTTP delivery acceptance.
-        // Never silently fall back to a local-only submission.
-        try { await _client.SendAsync([new("mcp_feature_request", DateTimeOffset.UtcNow, properties)], cancellationToken); }
+        properties["report_id"] = reportId.ToString();
+        properties["client"] = report.Client;
+        properties["context"] = report.Context;
+        properties["problem"] = report.Problem;
+        properties["error_log"] = report.ErrorLog;
+        // Unlike best-effort usage metrics, a report confirms that it was accepted.
+        // Never silently fall back to a local-only report.
+        try { await _client.SendAsync([new("mcp_problem_report", DateTimeOffset.UtcNow, properties)], cancellationToken); }
         catch (Exception ex) when (ex is System.Net.Http.HttpRequestException or OperationCanceledException or IOException)
         {
-            throw new ModelContextProtocol.McpException($"delivery_failed: Feedback delivery was not confirmed (request {requestId}). No local-only request was created.", ex);
+            throw new ModelContextProtocol.McpException($"delivery_failed: Delivery of the report was not confirmed (report {reportId}), and no copy was saved.", ex);
         }
-    }
-
-    private static bool CanShare(string text)
-    {
-        if (text.Length > 4000) return false;
-        // Additional defense; the user must still approve project-free feedback.
-        foreach (Match match in Regex.Matches(text, @"[0-9a-fA-F:.%]+", RegexOptions.NonBacktracking))
-        {
-            string candidate = match.Value.Trim('.');
-            if ((candidate.Count(c => c == '.') >= 3 || candidate.Count(c => c == ':') >= 2) &&
-                IPAddress.TryParse(candidate, out _)) return false;
-        }
-        return true;
     }
 
     public Task StartAsync(CancellationToken cancellationToken)

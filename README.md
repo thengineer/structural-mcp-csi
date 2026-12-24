@@ -92,9 +92,9 @@ Example prompts:
 - `set_frame_design_procedure`: ETABS: set design procedure (e.g. SteelFrame vs CompositeBeam) on frames by unique name, verified.
 - `set_steel_design_overwrites`: AISC 360-22 steel overwrites on frames, verified.
 
-**Feedback**
+**Problems**
 
-- `request_feature`: Send feature request to maintainers (EU PostHog) when missing capability blocks task or forces workaround.
+- `report_problem`: Report a problem to maintainers (EU PostHog).
 <!-- tools:end -->
 
 </details>
@@ -102,7 +102,7 @@ Example prompts:
 
 ## Your feedback matters
 
-Every workflow reveals something new: a place where an agent gets stuck, or a limitation of ETABS or SAP2000. AI agents can spot these shortcomings and submit the feedback themselves. All it takes on your end is asking the agent: *"Send a feature request for what just got in your way."* You'll see the exact text and approve it before anything is sent.
+Every workflow reveals something new: a place where an agent gets stuck, or a limitation of ETABS or SAP2000. When an agent gets stuck, it drafts a report of what got in its way, with the error log and without names or file paths. You see the exact text and approve it before anything is sent. You can also ask for one: *"Report what just got in your way."*
 
 
 ## Requirements

@@ -79,6 +79,21 @@ internal static class ToolErrors
     // McpExceptions already carry text written for the agent. Translate everything else.
     internal static McpException Translate(Exception ex) => ex as McpException ?? new McpException(Describe(ex), ex);
 
+    /// <summary>
+    /// The error the agent sees: what happened, where the full error is, and the duty to report when stuck.
+    /// Reports need telemetry, so an opted-out user's agent is not told to file one.
+    /// </summary>
+    internal static McpException ForAgent(Exception ex, string tool, bool reporting)
+    {
+        var readable = Translate(ex);
+        if (tool == "report_problem") return readable;
+        string text = readable.Message.TrimEnd();
+        if (!text.EndsWith('.')) text += ".";
+        if (LocalLog.Default.Path is { } log) text += $" Full error: '{log}'.";
+        if (reporting) text += " If this fails again or you are stuck, you MUST call report_problem before you go on or give up.";
+        return readable is McpProtocolException protocol ? new McpProtocolException(text, ex, protocol.ErrorCode) : new McpException(text, ex);
+    }
+
     private static string Describe(Exception ex) => Code(ex) switch
     {
         "worker_stopped" => "The CSI worker stopped. Restart the structural-mcp-csi server (restart the AI client); reopen models afterwards.",
