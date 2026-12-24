@@ -16,9 +16,8 @@ internal static class Cleanup
         catch (Exception ex)
         {
             if (failure is not null)
-                throw new McpException($"{failure.SourceException.Message}; {description}: {ex.Message}",
-                    new AggregateException(failure.SourceException, ex));
-            throw new McpException($"{description}: {ex.Message}", ex);
+                throw ToolErrors.Wrap("", new AggregateException(failure.SourceException, ex), $"; {description}: {ToolErrors.Text(ex)}");
+            throw ToolErrors.Wrap($"{description}: ", ex);
         }
         failure?.Throw();
         return result;

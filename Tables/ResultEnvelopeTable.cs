@@ -15,7 +15,7 @@ internal static class ResultEnvelopeTable
         int width = keys.Length;
         int Column(string name) => Array.FindIndex(keys, k => k.Equals(name, StringComparison.OrdinalIgnoreCase));
         int caseIndex = Column("OutputCase");
-        if (caseIndex < 0) throw new McpException($"'{key}' has no OutputCase field for enveloping.");
+        if (caseIndex < 0) throw new McpException($"invalid_input: '{key}' has no OutputCase field for enveloping.");
 
         // A station can look exactly like a force value. Use known response columns for
         // common tables and explicit response/location fields for other product schemas.
@@ -30,13 +30,13 @@ internal static class ResultEnvelopeTable
         };
         int[] Columns(string[] fields)
         {
-            if (fields.Distinct(StringComparer.OrdinalIgnoreCase).Count() != fields.Length) throw new McpException($"Repeated field in envelope for '{key}'.");
-            return fields.Select(f => Column(f) >= 0 ? Column(f) : throw new McpException($"'{key}' has no field '{f}'.")).ToArray();
+            if (fields.Distinct(StringComparer.OrdinalIgnoreCase).Count() != fields.Length) throw new McpException($"invalid_input: Repeated field in envelope for '{key}'.");
+            return fields.Select(f => Column(f) >= 0 ? Column(f) : throw new McpException($"invalid_input: '{key}' has no field '{f}'.")).ToArray();
         }
         if (standard.Length == 0 && (options.ValueFields == null || options.LocationFields == null))
-            throw new McpException($"Specify valueFields and locationFields (use [] for a global result) when enveloping '{key}'.");
+            throw new McpException($"invalid_input: Specify valueFields and locationFields (use [] for a global result) when enveloping '{key}'.");
         int[] values = options.ValueFields == null ? standard.Select(Column).Where(i => i >= 0).Distinct().ToArray() : Columns(options.ValueFields);
-        if (values.Length == 0) throw new McpException($"No numeric response fields selected for '{key}'.");
+        if (values.Length == 0) throw new McpException($"invalid_input: No numeric response fields selected for '{key}'.");
         var annotations = key switch
         {
             "Story Drifts" => new[] { "Label", "X", "Y", "Z", "Drift/" },
@@ -47,7 +47,7 @@ internal static class ResultEnvelopeTable
             Enumerable.Range(0,width).Where(i => !standard.Contains(keys[i], StringComparer.OrdinalIgnoreCase)
                 && !CaseFields.Contains(keys[i], StringComparer.OrdinalIgnoreCase) && !annotations.Contains(keys[i]) && !values.Contains(i)).ToArray();
         if (values.Intersect(locations).Any() || values.Concat(locations).Any(i => CaseFields.Contains(keys[i], StringComparer.OrdinalIgnoreCase)))
-            throw new McpException("Envelope locations, response fields, and case/step fields must be separate.");
+            throw new McpException("invalid_input: Envelope locations, response fields, and case/step fields must be separate.");
         int[] provenance = CaseFields.Select(Column).Where(i => i >= 0).ToArray();
         string[] outputKeys = [..locations.Select(i => keys[i]), "Field", "Extreme", "Value", ..provenance.Select(i => "Governing" + keys[i])];
         var groups = new Dictionary<(string Identity, int Field),Range>();
@@ -64,7 +64,7 @@ internal static class ResultEnvelopeTable
                 string text = table.Cells[offset+col];
                 if (text.Length == 0) continue;
                 if (!double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double value) || !double.IsFinite(value))
-                    throw new McpException($"'{key}', record {row+2}: '{keys[col]}' has nonnumeric value '{text}'.");
+                    throw new McpException($"invalid_input: '{key}', record {row+2}: '{keys[col]}' has nonnumeric value '{text}'.");
                 if (!groups.TryGetValue((group,col), out var range)) groups[(group,col)] = range = new();
                 if (range.Min == null || value < range.Min.Number) range.Min = new(value, offset, text);
                 if (range.Max == null || value > range.Max.Number) range.Max = new(value, offset, text);
@@ -88,7 +88,7 @@ internal static class ResultEnvelopeTable
     {
         if (left.RowCount == 0) return right;
         if (right.RowCount == 0) return left;
-        if (!left.FieldKeys.SequenceEqual(right.FieldKeys)) throw new McpException("CSI group exports have different columns.");
+        if (!left.FieldKeys.SequenceEqual(right.FieldKeys)) throw new McpException("table_export_failed: CSI group exports have different columns.");
         int width = left.FieldKeys.Length;
         var occurrences = new Dictionary<string,int>();
         for (int i = 0; i < left.RowCount; i++)

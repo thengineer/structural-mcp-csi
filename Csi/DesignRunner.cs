@@ -38,10 +38,10 @@ internal static class DesignRunner
             ["cold-formed"] = (() => m.DesignColdFormed.StartDesign(), () => m.DesignColdFormed.GetResultsAvailable()),
             ["concrete-slab"] = (StartSlab, null)
         };
-        if (types.Length == 0 || types.Any(string.IsNullOrWhiteSpace)) throw new McpException("Supply a design family or all.");
+        if (types.Length == 0 || types.Any(string.IsNullOrWhiteSpace)) throw new McpException("invalid_input: Supply a design family or all.");
         if (types.Any(t => t.Equals("all", StringComparison.OrdinalIgnoreCase)))
         {
-            if (types.Length != 1) throw new McpException("Use all by itself.");
+            if (types.Length != 1) throw new McpException("invalid_input: Use all by itself.");
             // These product families exist in the shared API but expose no start method.
             // Include them in "all" so a caller can see which checks it did not run.
             types = session.InstallationId.Split('-')[0] switch
@@ -54,9 +54,9 @@ internal static class DesignRunner
         if (stories != null)
         {
             if (!etabs || !types.Contains("concrete-slab", StringComparer.OrdinalIgnoreCase))
-                throw new McpException("stories applies to ETABS concrete-slab design. Include concrete-slab or all.");
+                throw new McpException("invalid_input: stories applies to ETABS concrete-slab design. Include concrete-slab or all.");
             if (stories.Length == 0 || stories.Any(string.IsNullOrWhiteSpace) || stories.Distinct().Count() != stories.Length)
-                throw new McpException("Supply a nonempty list of distinct story names, or omit stories to select all.");
+                throw new McpException("invalid_input: Supply a nonempty list of distinct story names, or omit stories to select all.");
             SlabStoryDialog.MatchStories(stories, session.GetStoryNames());
         }
         var outcomes = new List<DesignOutcome>();
@@ -97,8 +97,8 @@ internal static class DesignRunner
                     try { session.CheckModelPath(); }
                     catch (McpException ex)
                     {
-                        session.MarkUncertain(ex.Message);
-                        outcomes.Add(new(type, "ModelChanged", code, ex.Message));
+                        session.MarkUncertain(ToolErrors.Text(ex));
+                        outcomes.Add(new(type, "ModelChanged", code, ToolErrors.Text(ex)));
                         continue;
                     }
                     bool hasResults = design.HasResults?.Invoke() ?? true;
@@ -111,8 +111,8 @@ internal static class DesignRunner
             catch (OperationCanceledException) when (!started) { throw; }
             catch (Exception ex)
             {
-                if (started) session.MarkUncertain($"{type} design outcome could not be verified: {ex.Message}");
-                outcomes.Add(new(type, "UnavailableOrFailed", null, ex.Message));
+                if (started) session.MarkUncertain($"{type} design outcome could not be verified: {ToolErrors.Text(ex)}");
+                outcomes.Add(new(type, "UnavailableOrFailed", null, ToolErrors.Text(ex)));
             }
         }
         return outcomes.ToArray();

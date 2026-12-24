@@ -24,7 +24,7 @@ internal static class GeometryImport
         session.RequireEditAccess();
         cancellationToken.ThrowIfCancellationRequested();
         var model = session.SapModel;
-        if (model.GetModelIsLocked()) throw new McpException("Geometry requires an unlocked model.");
+        if (model.GetModelIsLocked()) throw new McpException("model_locked: Geometry requires an unlocked model.");
         string source = Path.GetFullPath(path);
         GeometryFile file;
         using (var input = new StreamReader(source, new UTF8Encoding(false, true))) file = GeometryFile.Read(input);
@@ -44,35 +44,37 @@ internal static class GeometryImport
         string ValidatePoint(string reference)
         {
             if (!reference.StartsWith('@')) return (file.LocalIndex(reference) + 1).ToString(CultureInfo.InvariantCulture);
-            if (!existing.TryGetValue(reference[1..], out string? actual)) throw new McpException($"Unknown existing point '{reference}'.");
+            if (!existing.TryGetValue(reference[1..], out string? actual)) throw new McpException($"unknown_object: Unknown existing point '{reference}'.");
             return "@" + actual;
         }
         if (file.Frames.Count > 0)
         {
             Check(model.PropFrame.GetNameList(ref count, ref names), "List frame sections");
             var sections = (names ?? []).Take(count).ToHashSet(StringComparer.Ordinal);
-            foreach (var row in file.Frames)
+            CheckRows(file.Frames, "Frame", row =>
             {
-                if (!sections.Contains(row.Section)) throw new McpException($"Unknown frame section '{row.Section}'.");
-                if (ValidatePoint(row.I) == ValidatePoint(row.J)) throw new McpException("Frame endpoints must be distinct.");
-            }
+                if (!sections.Contains(row.Section))
+                    throw new McpException($"unknown_section: Unknown frame section '{row.Section}'.{NameSelection.Hint(row.Section, sections)}");
+                if (ValidatePoint(row.I) == ValidatePoint(row.J)) throw new McpException("invalid_geometry_file: Frame endpoints must be distinct.");
+            });
         }
         if (file.Areas.Count > 0)
         {
             Check(model.PropArea.GetNameList(ref count, ref names), "List area sections");
             var sections = (names ?? []).Take(count).ToHashSet(StringComparer.Ordinal);
-            foreach (var row in file.Areas)
+            CheckRows(file.Areas, "Area", row =>
             {
-                if (!sections.Contains(row.Section)) throw new McpException($"Unknown area section '{row.Section}'.");
+                if (!sections.Contains(row.Section))
+                    throw new McpException($"unknown_section: Unknown area section '{row.Section}'.{NameSelection.Hint(row.Section, sections)}");
                 if (row.Points.Select(ValidatePoint).Distinct().Count() != row.Points.Length)
-                    throw new McpException("Area perimeter contains a repeated point.");
-            }
+                    throw new McpException("invalid_geometry_file: Area perimeter contains a repeated point.");
+            });
         }
 
         string length = ReadPresentUnits(model, "Read model units").Length;
         // Convert lengths locally so other sessions and unit-dependent design data are unaffected.
         double scale = GeometryFile.Metres(file.Unit) / GeometryFile.Metres(length);
-        double Coordinate(double value) => double.IsFinite(value * scale) ? value * scale : throw new McpException("Coordinate exceeds model units range.");
+        double Coordinate(double value) => double.IsFinite(value * scale) ? value * scale : throw new McpException("invalid_geometry_file: Coordinate exceeds model units range.");
         foreach (var node in file.Nodes) { Coordinate(node.X); Coordinate(node.Y); Coordinate(node.Z); }
 
         var local = new List<string>();
@@ -93,10 +95,10 @@ internal static class GeometryImport
                     cancellationToken.ThrowIfCancellationRequested();
                     string name = "";
                     creationUnverified = true;
-                    Check(points.AddCartesian(Coordinate(row.X), Coordinate(row.Y), Coordinate(row.Z), ref name, row.Name, "Global", true),
-                        $"Add point {local.Count + 1}");
+                    int created = points.AddCartesian(Coordinate(row.X), Coordinate(row.Y), Coordinate(row.Z), ref name, row.Name, "Global", true);
+                    if (created != 0) throw PointFailure(session, points, pointNames, local.Count + 1, created);
                     if (name.Length == 0 || !pointNames.Add(name))
-                        throw new McpException("CSI did not return a distinct new point.");
+                        throw new McpException("object_add_failed: CSI did not return a distinct new point.");
                     local.Add(name);
                     undo.Push((name, () => points.DeleteSpecialPoint(name)));
                     creationUnverified = false;
@@ -126,11 +128,11 @@ internal static class GeometryImport
                         if (SameNames(frames.GetNameList, frameNames)) creationUnverified = false;
                         string? twin = creationUnverified ? null : FrameWithSameEnds(points, frames, frameNames, pi, pj);
                         if (twin != null)
-                            throw new McpException($"Add frame {pi} to {pj} failed: frame '{twin}' already has its ends at these two locations, " +
+                            throw new McpException($"duplicate_object: Add frame {pi} to {pj} failed: frame '{twin}' already has its ends at these two locations, " +
                                 $"and {session.Installation.Product} did not add a duplicate.");
-                        Check(added, $"Add frame {pi} to {pj}");
+                        Check(added, $"Add frame {pi} to {pj}", "object_add_failed");
                     }
-                    if (name.Length == 0 || !frameNames.Add(name)) throw new McpException("CSI did not return a distinct new frame.");
+                    if (name.Length == 0 || !frameNames.Add(name)) throw new McpException("object_add_failed: CSI did not return a distinct new frame.");
                     undo.Push((name, () => frames.Delete(name)));
                     creationUnverified = false;
                     VerifyName(row.Name, name);
@@ -148,7 +150,7 @@ internal static class GeometryImport
                     Check(frames.GetPoints(name, ref i, ref j), $"Read frame ends of {name}");
                     Check(frames.GetSection(name, ref prop, ref auto), $"Read frame section of {name}");
                     if (i != pi || j != pj || (prop != row.Section && auto != row.Section))
-                        throw new McpException($"Frame {name} failed connectivity or section read-back.");
+                        throw new McpException($"readback_mismatch: Frame {name} failed connectivity or section read-back.");
                     Write(writer, "@" + i, "@" + j, GeometryFile.EncodeName(name), GeometryFile.EncodeName(auto == row.Section ? auto : prop),
                         Mask(start, row.Start), Mask(end, row.End));
                 }
@@ -160,8 +162,8 @@ internal static class GeometryImport
                     var perimeter = row.Points.Select(Point).ToArray();
                     var requested = perimeter.ToArray();
                     creationUnverified = true;
-                    Check(areas.AddByPoint(perimeter.Length, ref perimeter, ref name, row.Section, row.Name), "Add area");
-                    if (name.Length == 0 || !areaNames.Add(name)) throw new McpException("CSI did not return a distinct new area.");
+                    Check(areas.AddByPoint(perimeter.Length, ref perimeter, ref name, row.Section, row.Name), $"Add area {file.Areas.IndexOf(row) + 1}", "object_add_failed");
+                    if (name.Length == 0 || !areaNames.Add(name)) throw new McpException("object_add_failed: CSI did not return a distinct new area.");
                     undo.Push((name, () => areas.Delete(name)));
                     creationUnverified = false;
                     VerifyName(row.Name, name);
@@ -169,7 +171,7 @@ internal static class GeometryImport
                     Check(areas.GetPoints(name, ref n, ref boundary), $"Read area boundary of {name}");
                     Check(areas.GetProperty(name, ref prop), $"Read area section of {name}");
                     if (n != requested.Length || !boundary.SequenceEqual(requested) || prop != row.Section)
-                        throw new McpException($"Area {name} failed connectivity or section read-back.");
+                        throw new McpException($"readback_mismatch: Area {name} failed connectivity or section read-back.");
                     Write(writer, [GeometryFile.EncodeName(name), GeometryFile.EncodeName(prop), .. boundary.Select(p => "@" + p)]);
                 }
             }
@@ -190,7 +192,7 @@ internal static class GeometryImport
             if (residual.Count > 0 || creationUnverified)
                 session.MarkUncertain($"Geometry rollback could not verify restoration.{detail}");
             if (failure is OperationCanceledException && residual.Count == 0 && !creationUnverified) throw;
-            throw new McpException($"Geometry import failed: {failure.Message}.{detail}", failure);
+            throw ToolErrors.Wrap("Geometry import failed: ", failure, detail);
         }
         finally { Cleanup.DeleteTemporaryFile(stage); }
         // Saving is a separate commit boundary: do not roll back verified geometry
@@ -198,10 +200,37 @@ internal static class GeometryImport
         try { session.Save(); }
         catch (Exception ex)
         {
-            session.MarkUncertain($"Geometry inserted; save outcome could not be verified: {ex.Message}. Resolved geometry: {output}");
-            throw new McpException(session.IntegrityDetail!, ex);
+            session.MarkUncertain($"Geometry inserted; save outcome could not be verified: {ToolErrors.Text(ex)} Resolved geometry: {output}");
+            throw new McpException($"save_failed: {session.IntegrityDetail}", ex);
         }
         return output;
+    }
+
+    private static void CheckRows<T>(List<T> rows, string kind, Action<T> check)
+    {
+        for (int i = 0; i < rows.Count; i++)
+        {
+            try { check(rows[i]); }
+            catch (McpException ex) { throw ToolErrors.Wrap($"{kind} row {i + 1}: ", ex); }
+        }
+    }
+
+    /// <summary>Says what CSI reported and what the point list shows, so the user can check it in the program.</summary>
+    private static McpException PointFailure(CsiSession session, cPointObj points, HashSet<string> known, int row, int code)
+    {
+        string text = $"object_add_failed: Add point {row} failed (CSI return code {code}).";
+        try
+        {
+            var added = ObjectNames(points.GetNameList, "points").Except(known, StringComparer.OrdinalIgnoreCase).ToArray();
+            if (added.Length > 0)
+                text += $" {session.Product} reported a failure but added point {string.Join(", ", added.Take(5).Select(name => $"'{name}'"))}.";
+        }
+        catch (Exception) { /* The reported failure is still useful without the list. */ }
+        // SAP2000 27.1 does this only while the window has never been shown, in 2D models (BACKLOG CSI-013).
+        if (code == 1 && session.InstallationId.StartsWith("sap2000-27", StringComparison.Ordinal) && session.IsHidden)
+            text += " SAP2000 27 is known to report this for 2D models whose window has never been shown, even though it creates the point." +
+                " If this is a 2D model: close_model with saveChanges=false, open_model again with visible=true, then retry.";
+        return new McpException(text);
     }
 
     private static bool SameNames(GetNames get, HashSet<string> expected)
@@ -239,26 +268,26 @@ internal static class GeometryImport
     {
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (string name in requested.Where(name => name.Length > 0))
-            if (existing.Contains(name) || !seen.Add(name)) throw new McpException($"Duplicate {kind} name '{name}'.");
+            if (existing.Contains(name) || !seen.Add(name)) throw new McpException($"duplicate_name: Duplicate {kind} name '{name}'.");
     }
 
     private static void VerifyName(string requested, string actual)
     {
         if (requested.Length > 0 && requested != actual)
-            throw new McpException($"CSI assigned '{actual}' to an object requested as '{requested}'.");
+            throw new McpException($"readback_mismatch: CSI assigned '{actual}' to an object requested as '{requested}'.");
     }
 
     private static bool[] Bits(string mask) => mask.Select(x => x == '1').ToArray();
     private static string Mask(bool[] bits, string? requested)
     {
         string actual = new(bits.Select(x => x ? '1' : '0').ToArray());
-        if (actual.Length != 6 || (requested != null && requested != actual)) throw new McpException($"CSI mask read-back was '{actual}', requested '{requested}'.");
+        if (actual.Length != 6 || (requested != null && requested != actual)) throw new McpException($"readback_mismatch: CSI mask read-back was '{actual}', requested '{requested}'.");
         return actual;
     }
     private static string Format(double value) => value.ToString("R", CultureInfo.InvariantCulture);
     private static void Write(TextWriter writer, params string[] values)
     {
-        if (values.Any(v => v.IndexOfAny(['\r', '\n', '\t']) >= 0)) throw new McpException("CSI returned a name containing a field separator.");
+        if (values.Any(v => v.IndexOfAny(['\r', '\n', '\t']) >= 0)) throw new McpException("csi_error: CSI returned a name containing a field separator.");
         writer.WriteLine(string.Join('\t', values));
     }
 }

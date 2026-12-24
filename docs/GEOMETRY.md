@@ -23,6 +23,8 @@ point_i	point_j	{name}	section_name	{releases_i}	{releases_j}
 - **Masks.** Use six bits in local-axis order U1 U2 U3 R1 R2 R3. A node bit of 1 restrains that degree of freedom. A frame-end bit of 1 releases it. Use `_` for the CSI default or `000000` to explicitly set all six bits to zero. Write a placeholder for every unused optional position. Empty cells are invalid.
 - **Frame ends.** Omit both release fields for CSI defaults (four fields total). One release field applies to both ends. Two release fields specify I and J independently, including mixed inputs such as `_` followed by `000011`.
 
+**SAP2000 27, 2D models.** In a 2D model whose window has never been shown, SAP2000 27.1 creates a point but reports a failure (return code 1) and returns no name. `add_geometry` then stops with `object_add_failed`. Close the model with `saveChanges: false`, open it with `visible: true`, and run the import again. Models from 3D templates are not affected.
+
 ```text
 [units]
 ft

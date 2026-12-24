@@ -15,20 +15,20 @@ internal static class CsiTableExchange
     {
         cancellationToken.ThrowIfCancellationRequested();
         options = options?.Normalized();
-        if (!Enum.IsDefined(mode)) throw new McpException("Unknown table read mode.");
+        if (!Enum.IsDefined(mode)) throw new McpException("invalid_input: Unknown table read mode.");
         bool editing = mode == TableReadMode.ForEditing;
         if (editing) session.RequireEditAccess();
-        if (editing && options?.Active == true) throw new McpException("Result filters apply to Display exports only.");
+        if (editing && options?.Active == true) throw new McpException("invalid_input: Result filters apply to Display exports only.");
         if ((options?.ValueFields != null || options?.LocationFields != null) && options.Envelope is not (ResultEnvelope.AcrossCases or ResultEnvelope.ByCase))
-            throw new McpException("valueFields and locationFields require a ByCase or AcrossCases envelope.");
-        ValidateSelection(session, tableKeys, editing);
+            throw new McpException("invalid_input: valueFields and locationFields require a ByCase or AcrossCases envelope.");
+        var empty = ValidateSelection(session, tableKeys, editing);
         if (options?.Active == true)
-            return ResultDisplay.WithSettings(session, options, resolved => ExportFiles(session, directory, tableKeys, false, resolved, cancellationToken));
-        return ExportFiles(session, directory, tableKeys, editing, null, cancellationToken);
+            return ResultDisplay.WithSettings(session, options, resolved => ExportFiles(session, directory, tableKeys, false, resolved, empty, cancellationToken));
+        return ExportFiles(session, directory, tableKeys, editing, null, empty, cancellationToken);
     }
 
     private static TableExport[] ExportFiles(CsiSession session, string directory, string[] tableKeys, bool editing, ResultOptions? options,
-        CancellationToken cancellationToken)
+        HashSet<string> empty, CancellationToken cancellationToken)
     {
         string folder = Directory.CreateDirectory(Path.GetFullPath(directory)).FullName;
         var exports = new List<TableExport>();
@@ -38,7 +38,15 @@ internal static class CsiTableExchange
             var fields = TableCatalog.GetLiveFields(session, key);
             string[] groups = options?.Groups is { } chosen && !chosen.Contains("All", StringComparer.OrdinalIgnoreCase)
                 ? chosen.Distinct().ToArray() : [""];
-            var table = ExportFromCsi(session, key, fields, editing, out int version, groups[0]);
+            TableData table;
+            int version;
+            try { table = ExportFromCsi(session, key, fields, editing, out version, groups[0]); }
+            catch (McpException ex) when (empty.Contains(key) && ToolErrors.Code(ex) == "table_export_failed")
+            {
+                // SAP2000 27 returns code 1 for a table without rows, or writes another table (Program Control) to the file.
+                throw new McpException($"table_empty: '{key}' has no rows in this model, and {session.Product} cannot export it while it is empty. " +
+                    "Leave it out of tableKeys to export the others.", ex);
+            }
             foreach (string group in groups.Skip(1))
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -47,12 +55,12 @@ internal static class CsiTableExchange
             if (options != null && (options.Cases != null || options.Combos != null))
             {
                 int caseColumn = Array.IndexOf(table.FieldKeys, "OutputCase");
-                if (caseColumn < 0) throw new McpException($"'{key}' has no OutputCase field to verify the requested case/combination selection.");
+                if (caseColumn < 0) throw new McpException($"invalid_input: '{key}' has no OutputCase field to verify the requested case/combination selection.");
                 var requested = (options.Cases ?? []).Concat(options.Combos ?? []).ToHashSet(StringComparer.Ordinal);
                 for (int row = 0; row < table.RowCount; row++)
                 {
                     string actual = table.Cells[row * table.FieldKeys.Length + caseColumn];
-                    if (!requested.Contains(actual)) throw new McpException($"CSI returned unrequested output case '{actual}' in '{key}'.");
+                    if (!requested.Contains(actual)) throw new McpException($"readback_mismatch: CSI returned unrequested output case '{actual}' in '{key}'.");
                 }
             }
             if (options?.Envelope is ResultEnvelope.ByCase or ResultEnvelope.AcrossCases)
@@ -94,7 +102,7 @@ internal static class CsiTableExchange
             var fields = TableCatalog.GetLiveFields(session, key);
             var current = ExportFromCsi(session, key, fields, true, out int version);
             if (snapshot.TableVersion != version || snapshot.PresentUnits != units || snapshot.BaselineHash != Baseline(current))
-                throw new McpException($"'{key}' or its units changed in CSI. Export it again before applying edits.");
+                throw new McpException($"export_outdated: '{key}' or its units changed in CSI. Export it again before applying edits.");
             using var file = File.OpenText(path);
             var submitted = TableFileCodec.ReadCsv(key, file, snapshot.FieldKeys);
             // A CSV replaces its whole table, so a row left out is a row deleted. Writing only the
@@ -103,7 +111,7 @@ internal static class CsiTableExchange
             {
                 string shown = leftOut.Labels.Length == 0 ? "" :
                     $" ({string.Join(", ", leftOut.Labels.Take(10))}{(leftOut.Labels.Length > 10 ? $" and {leftOut.Labels.Length - 10} more" : "")})";
-                throw new McpException($"'{key}': the CSV leaves out {leftOut.Count} existing row{(leftOut.Count == 1 ? "" : "s")}{shown}, which would delete " +
+                throw new McpException($"rows_left_out: '{key}': the CSV leaves out {leftOut.Count} existing row{(leftOut.Count == 1 ? "" : "s")}{shown}, which would delete " +
                     $"{(leftOut.Count == 1 ? "it" : "them")}. Nothing was applied. Keep the exported rows and add or edit, or set deleteMissingRows=true to delete.");
             }
             pending.Add(new(key, path, version, current, submitted, fields));
@@ -136,9 +144,9 @@ internal static class CsiTableExchange
             try { CsiSession.Check(db.CancelTableEditing(), "Clear staging after failure"); }
             catch (Exception cleanupFailure)
             {
-                session.MarkUncertain($"CSI staging could not be cleared: {cleanupFailure.Message}");
-                throw new McpException($"{ex.Message}; CSI staging cleanup failed: {cleanupFailure.Message}",
-                    new AggregateException(ex, cleanupFailure));
+                session.MarkUncertain($"CSI staging could not be cleared: {ToolErrors.Text(cleanupFailure)}");
+                throw ToolErrors.Wrap("", new AggregateException(ex, cleanupFailure),
+                    $"; CSI staging cleanup failed: {ToolErrors.Text(cleanupFailure)}");
             }
             throw;
         }
@@ -195,7 +203,7 @@ internal static class CsiTableExchange
                 unverified.Add(item.Key);
             }
             if (applyFailure != null)
-                throw new McpException($"CSI apply was interrupted. Verified {verified.Count} of {pending.Count} tables. See {logPath} before retrying.", applyFailure);
+                throw new McpException($"apply_interrupted: CSI apply was interrupted. Verified {verified.Count} of {pending.Count} tables. See {logPath} before retrying.", applyFailure);
             outcomeKnown = code == 0 && fatal == 0 && errors == 0 && unverified.Count == 0;
             if (outcomeKnown) session.MarkModified();
             var messages = ImportWarnings(log);
@@ -250,10 +258,11 @@ internal static class CsiTableExchange
         return Names(expected).Except(Names(actual), StringComparer.Ordinal).Distinct().ToArray();
     }
 
-    private static void ValidateSelection(CsiSession session, string[] keys, bool editing)
+    // Returns the requested tables that CSI marks as empty in this model.
+    private static HashSet<string> ValidateSelection(CsiSession session, string[] keys, bool editing)
     {
         if (keys.Length == 0 || keys.Any(string.IsNullOrWhiteSpace) || keys.Distinct(StringComparer.OrdinalIgnoreCase).Count() != keys.Length)
-            throw new McpException("Supply a non-empty list of distinct table keys.");
+            throw new McpException("invalid_input: Supply a non-empty list of distinct table keys.");
         int count = 0;
         string[] available = [], names = [];
         int[] importTypes = [];
@@ -261,14 +270,17 @@ internal static class CsiTableExchange
         CsiSession.Check(session.SapModel.DatabaseTables.GetAllTables(ref count, ref available, ref names, ref importTypes,
             ref empty), "List model tables");
         bool locked = editing && session.SapModel.GetModelIsLocked();
+        var withoutRows = new HashSet<string>(StringComparer.Ordinal);
         foreach (string key in keys)
         {
             int i = Array.IndexOf(available, key);
-            if (i < 0) throw new McpException($"Unknown model table '{key}'. Use its exact table key.");
+            if (i < 0) throw new McpException($"unknown_table: Unknown model table '{key}'. Use its exact table key; search_table_names finds it.{NameSelection.Hint(key, available)}");
             // CSI import type 2 requires an unlocked model. Type 3 permits both lock states.
             if (editing && !(importTypes[i] == 3 || (importTypes[i] == 2 && !locked)))
-                throw new McpException($"'{key}' cannot be interactively edited (import type {importTypes[i]}, locked={locked}).");
+                throw new McpException($"table_not_editable: '{key}' cannot be interactively edited (import type {importTypes[i]}, locked={locked}).");
+            if (empty is not null && i < empty.Length && empty[i]) withoutRows.Add(key);
         }
+        return withoutRows;
     }
 
     private static TableData ExportFromCsi(CsiSession session, string key, TableField[] fields, bool editing, out int version, string group = "")
@@ -281,10 +293,10 @@ internal static class CsiTableExchange
             string[] allFields = [""];
             int code = editing ? db.GetTableForEditingCSVFile(key, "", ref version, path, "\t")
                 : db.GetTableForDisplayCSVFile(key, ref allFields, group, ref version, path, "\t");
-            CsiSession.Check(code, $"Export {key}");
+            CsiSession.Check(code, $"Export {key}", "table_export_failed");
             if (!File.Exists(path) || new FileInfo(path).Length == 0)
             {
-                if (editing) throw new McpException($"CSI did not supply an editing header for '{key}'.");
+                if (editing) throw new McpException($"table_export_failed: CSI did not supply an editing header for '{key}'.");
                 return new(fields.Select(f => f.FieldKey).ToArray(), 0, []);
             }
             using var reader = File.OpenText(path);

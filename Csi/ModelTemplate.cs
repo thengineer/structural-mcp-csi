@@ -37,29 +37,29 @@ public abstract record ModelTemplate
     internal static ModelTemplate From(TemplateArguments? arguments)
     {
         if (arguments is null || string.IsNullOrWhiteSpace(arguments.Type))
-            throw new McpException($"template needs type: {string.Join(", ", Types.Keys)}.");
+            throw new McpException($"invalid_input: template needs type: {string.Join(", ", Types.Keys)}.");
         string name = Types.Keys.FirstOrDefault(k => k.Equals(arguments.Type, StringComparison.OrdinalIgnoreCase)) ??
-            throw new McpException($"Unknown template type '{arguments.Type}'. Use {string.Join(", ", Types.Keys)}.");
+            throw new McpException($"invalid_input: Unknown template type '{arguments.Type}'. Use {string.Join(", ", Types.Keys)}.");
         var info = JsonOptions.GetTypeInfo(Types[name]);
         var fields = new JsonObject();
         foreach (var (key, value) in arguments.Fields)
         {
             var property = info.Properties.FirstOrDefault(p => p.Name.Equals(key, StringComparison.OrdinalIgnoreCase)) ??
-                throw new McpException(info.Properties.Count == 0 ? $"{name} takes no fields; got '{key}'." :
-                    $"{name}: unknown field '{key}'. Fields: {string.Join(", ", info.Properties.Select(p => p.Name))}.");
+                throw new McpException(info.Properties.Count == 0 ? $"invalid_input: {name} takes no fields; got '{key}'." :
+                    $"invalid_input: {name}: unknown field '{key}'. Fields: {string.Join(", ", info.Properties.Select(p => p.Name))}.");
             try
             {
                 if (value.ValueKind == JsonValueKind.Null || value.Deserialize(property.PropertyType, JsonOptions) is null)
                     throw new JsonException();
             }
-            catch (JsonException) { throw new McpException($"{name}.{property.Name} must be {Expected(property.PropertyType)}."); }
+            catch (JsonException) { throw new McpException($"invalid_input: {name}.{property.Name} must be {Expected(property.PropertyType)}."); }
             fields[property.Name] = JsonNode.Parse(value.GetRawText());
         }
         var required = Types[name].GetConstructors().SelectMany(c => c.GetParameters()).Where(p => !p.HasDefaultValue)
             .Select(p => p.Name!).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var missing = info.Properties.Where(p => (p.IsRequired || required.Contains(p.Name)) && !fields.ContainsKey(p.Name))
             .Select(p => p.Name).ToArray();
-        if (missing.Length > 0) throw new McpException($"{name} needs {string.Join(", ", missing)}.");
+        if (missing.Length > 0) throw new McpException($"invalid_input: {name} needs {string.Join(", ", missing)}.");
         return (ModelTemplate)fields.Deserialize(info)!;
     }
 
@@ -72,22 +72,22 @@ public abstract record ModelTemplate
         if (this is BlankTemplate) return;
         string expected = this is EtabsBuildingTemplate ? "ETABS" : "SAP2000";
         if (!expected.Equals(product, StringComparison.OrdinalIgnoreCase))
-            throw new McpException($"This template requires {expected}. The selected installation is {product}.");
+            throw new McpException($"wrong_product: This template requires {expected}. The selected installation is {product}.");
     }
 
     internal abstract int Create(cFile file);
 
     protected static int Positive(int value, [CallerArgumentExpression(nameof(value))] string field = "") =>
-        value > 0 ? value : throw new McpException($"{field} must be a positive integer.");
+        value > 0 ? value : throw new McpException($"invalid_input: {field} must be a positive integer.");
 
     protected static double Positive(double value, [CallerArgumentExpression(nameof(value))] string field = "") =>
-        double.IsFinite(value) && value > 0 ? value : throw new McpException($"{field} must be a positive, finite length.");
+        double.IsFinite(value) && value > 0 ? value : throw new McpException($"invalid_input: {field} must be a positive, finite length.");
 
     protected static T Known<T>(T value) where T : struct, Enum =>
-        Enum.IsDefined(value) ? value : throw new McpException($"Unknown {typeof(T).Name} value.");
+        Enum.IsDefined(value) ? value : throw new McpException($"invalid_input: Unknown {typeof(T).Name} value.");
 
     protected static string Section(string name, [CallerArgumentExpression(nameof(name))] string field = "") =>
-        !string.IsNullOrWhiteSpace(name) ? name : throw new McpException($"{field} must be a section name or Default.");
+        !string.IsNullOrWhiteSpace(name) ? name : throw new McpException($"invalid_input: {field} must be a section name or Default.");
 }
 
 public sealed record BlankTemplate : ModelTemplate

@@ -25,7 +25,7 @@ internal static class WindowCapture
         cancellationToken.ThrowIfCancellationRequested();
         string path = Path.GetFullPath(pngPath);
         if (!Path.GetExtension(path).Equals(".png", StringComparison.OrdinalIgnoreCase))
-            throw new McpException("A screenshot path must end in .png.");
+            throw new McpException("invalid_path: A screenshot path must end in .png.");
         using var process = Process.GetProcessById(processId);
         nint window = 0;
         for (int i = 0; i < 20 && window == 0; i++)
@@ -35,7 +35,7 @@ internal static class WindowCapture
             window = process.MainWindowHandle;
             if (window == 0) Thread.Sleep(100);
         }
-        if (window == 0) throw new McpException($"CSI PID {processId} has no visible main window.");
+        if (window == 0) throw new McpException($"window_unavailable: CSI PID {processId} has no visible main window.");
         bool minimized = IsIconic(window);
         nint previousForeground = GetForegroundWindow();
         bool raised = false;
@@ -45,7 +45,7 @@ internal static class WindowCapture
             if (minimized) ShowWindow(window, 9); // SW_RESTORE
             UpdateWindow(window);
             if (!GetWindowRect(window, out var rect) || rect.Right <= rect.Left || rect.Bottom <= rect.Top)
-                throw new McpException("Could not read the CSI window bounds.");
+                throw new McpException("screenshot_failed: Could not read the CSI window bounds.");
             using var bitmap = new Bitmap(rect.Right - rect.Left, rect.Bottom - rect.Top);
             for (int attempt = 0; attempt < 4; attempt++)
             {
@@ -68,7 +68,7 @@ internal static class WindowCapture
                 // screen pixels only if the entire rectangle belongs to the visible CSI window.
                 raised = previousForeground != window && SetForegroundWindow(window);
                 var bounds = Rectangle.FromLTRB(rect.Left, rect.Top, rect.Right, rect.Bottom);
-                if (!Uncovered(window, bounds)) throw new McpException("CSI returned a blank image and its window is obscured or off screen.");
+                if (!Uncovered(window, bounds)) throw new McpException("screenshot_failed: CSI returned a blank image and its window is obscured or off screen.");
                 try
                 {
                     using var graphics = Graphics.FromImage(bitmap);
@@ -76,10 +76,10 @@ internal static class WindowCapture
                 }
                 catch (Win32Exception ex)
                 {
-                    throw new McpException($"Windows could not read desktop pixels for CSI. Use an interactive Windows desktop. {ex.Message}", ex);
+                    throw new McpException($"screenshot_failed: Windows could not read desktop pixels for CSI. Use an interactive Windows desktop. {ex.Message}", ex);
                 }
                 if (!Uncovered(window, bounds) || !HasDetail(bitmap))
-                    throw new McpException("The desktop could not provide an unobscured CSI window image.");
+                    throw new McpException("screenshot_failed: The desktop could not provide an unobscured CSI window image.");
             }
             cancellationToken.ThrowIfCancellationRequested();
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);

@@ -82,6 +82,7 @@ public sealed class ToolErrorTests : IDisposable
     [InlineData(@"C:\Users\someone: private", "other")]
     [InlineData("Plain message without a code.", "other")]
     [InlineData("Add point 1 failed (CSI return code 1).", "csi_error")]
+    [InlineData("object_add_failed: Add point 1 failed (CSI return code 1).", "object_add_failed")]
     public void McpExceptionCodeComesFromAnAllowListedPrefix(string message, string code)
     {
         Assert.Equal(code, ToolErrors.Code(new McpException(message)));
@@ -151,6 +152,64 @@ public sealed class ToolErrorTests : IDisposable
         Assert.Contains("start_failed", prefixes);
         Assert.All(prefixes, p => Assert.True(ToolErrors.Codes.Contains(p), p));
         Assert.All(ToolErrors.Codes, c => Assert.Matches("^[a-z_]+$", c));
+    }
+
+    [Fact]
+    public void EveryServerErrorHasACode()
+    {
+        // An error without a code reaches PostHog as "other", which says nothing about what went wrong.
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (!File.Exists(Path.Combine(root.FullName, "structural-mcp-csi.csproj"))) root = root.Parent!;
+        string[] skip = ["bin", "obj", "tests", ".git", ".claude"];
+        var sources = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true };
+        // Codes chosen at run time: a wrapped failure's own code, and a text built up from a coded start.
+        string[] computed = ["$\"{(errorCode is null", "$\"{code}: ", "text);", "$\"{(code == \"other\"", "Describe(ex), ex)", "info.Properties.Count == 0 ? $\"invalid_input: "];
+        var uncoded = root.EnumerateFiles("*.cs")
+            .Concat(root.EnumerateDirectories().Where(d => !skip.Contains(d.Name, StringComparer.OrdinalIgnoreCase))
+                .SelectMany(d => d.EnumerateFiles("*.cs", sources)))
+            .SelectMany(file => Regex.Matches(File.ReadAllText(file.FullName), @"new (?:ModelContextProtocol\.)?McpException\(\s*(?<text>.{0,80})")
+                .Select(m => (file.Name, Text: m.Groups["text"].Value)))
+            .Where(e => !computed.Any(start => e.Text.StartsWith(start, StringComparison.Ordinal)) &&
+                !(Regex.Match(e.Text, @"^\$?""([a-z_]+): ") is { Success: true } m && ToolErrors.Codes.Contains(m.Groups[1].Value)))
+            .Select(e => $"{e.Name}: {e.Text}").ToArray();
+        Assert.Empty(uncoded);
+    }
+
+    [Fact]
+    public void WrappedFailuresShowTheirCodeOnceAndFirst()
+    {
+        var inner = new McpException("unknown_section: Unknown frame section 'W1'.");
+        var outer = ToolErrors.Wrap("Geometry import failed: ", ToolErrors.Wrap("Frame row 2: ", inner), " Nothing was added.");
+        Assert.Equal("unknown_section: Geometry import failed: Frame row 2: Unknown frame section 'W1'. Nothing was added.", outer.Message);
+        Assert.Equal("unknown_section", ToolErrors.Code(outer));
+
+        // The wrapped failure's specific code wins over a return code quoted in the text.
+        var quoted = new McpException("Apply failed (CSI return code 1).", new McpException("table_export_failed: Export X failed (CSI return code 1)."));
+        Assert.Equal("table_export_failed", ToolErrors.Code(quoted));
+        Assert.Equal(1, ToolErrors.CsiReturnCode(quoted));
+    }
+
+    [Fact]
+    public void FailedCleanupKeepsTheOriginalFailureInFront()
+    {
+        var error = Assert.Throws<McpException>(() => Cleanup.After<int>(
+            () => throw new McpException("no_results: No results."), () => throw new InvalidOperationException("stuck"), "Could not restore"));
+        Assert.Equal("no_results: No results.; Could not restore: Unexpected InvalidOperationException: stuck", error.Message);
+        Assert.Equal("no_results", ToolErrors.Code(error));
+    }
+
+    [Theory]
+    [InlineData("W14x22", " Similar: 'W14X22'.")]
+    [InlineData("W14X23", " Similar: 'W14X22'.")]
+    [InlineData("Joint", " Available: 'W14X22', 'Slab 6', 'Deck'.")]
+    public void NameHintsHelpCorrectAWrongName(string wanted, string hint) =>
+        Assert.Equal(hint, NameSelection.Hint(wanted, ["W14X22", "Slab 6", "Deck"]));
+
+    [Fact]
+    public void NameHintsAreCappedAndSayWhenThereIsNothing()
+    {
+        Assert.Equal(" The model has none.", NameSelection.Hint("A", []));
+        Assert.Equal(" Available: '10', '11', '12', '13', '14' and 5 more.", NameSelection.Hint("Roof", Enumerable.Range(10, 10).Select(i => $"{i}")));
     }
 
     // ---- Filter and telemetry ----

@@ -70,6 +70,30 @@ public class GeometryRecoveryTests : IDisposable
         Assert.Single(_folder.GetFiles());
     }
 
+    [Theory]
+    [InlineData("sap2000-27", "SAP2000", false, true)]
+    [InlineData("sap2000-27", "SAP2000", true, false)]
+    [InlineData("etabs-23", "ETABS", false, false)]
+    public void FailedPointSaysWhatIsInTheModelAndExplainsOnlyTheKnownCase(string id, string product, bool visible, bool explains)
+    {
+        var app = new Mock<cOAPI>();
+        app.SetupGet(a => a.SapModel).Returns(_model.Object);
+        app.Setup(a => a.Visible()).Returns(visible);
+        var session = new CsiSession(app.Object, new(id, "", product, ".sdb"), _session.ModelPath, OpenMode.ReadWrite, 0);
+        // CSI adds the point under its own name, reports a failure and returns no name.
+        string[] listed = ["7"];
+        _points.Setup(p => p.GetNameList(ref It.Ref<int>.IsAny, ref It.Ref<string[]>.IsAny))
+            .Returns((Names)((ref int count, ref string[] names) => { names = listed; count = listed.Length; return 0; }));
+        _points.Setup(p => p.AddCartesian(0, 0, 0, ref It.Ref<string>.IsAny, "P1", "Global", true, 0))
+            .Returns((AddPoint)((double x, double y, double z, ref string name, string userName, string csys, bool mergeOff, int mergeNumber) => { listed = ["7", "8"]; return 1; }));
+        var error = Assert.Throws<McpException>(() => GeometryImport.Add(session, _input));
+        Assert.StartsWith("object_add_failed: Geometry import failed: Add point 1 failed (CSI return code 1).", error.Message);
+        Assert.Contains($"{product} reported a failure but added point '8'.", error.Message);
+        Assert.Equal(explains, error.Message.Contains("visible=true", StringComparison.Ordinal));
+        Assert.DoesNotContain("..", error.Message);
+        Assert.Equal(ModelIntegrity.Uncertain, session.Integrity);
+    }
+
     [Fact]
     public void RefusedDuplicateFrameNamesTheExistingFrameAndLeavesTheSessionUsable()
     {

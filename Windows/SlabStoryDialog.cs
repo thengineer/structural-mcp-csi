@@ -25,7 +25,7 @@ internal static class SlabStoryDialog
 
     public static string[] Configure(int processId, string[]? stories)
     {
-        if (processId == 0) throw new McpException("Cannot identify the ETABS process for slab story selection.");
+        if (processId == 0) throw new McpException("slab_dialog_failed: Cannot identify the ETABS process for slab story selection.");
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         // An accessibility provider may block Invoke until the modal dialog closes.
         // Only the worker touches the picker, and all CSI API calls stay on their STA.
@@ -33,15 +33,15 @@ internal static class SlabStoryDialog
         try
         {
             nint main = FindWindow(processId, title => title.StartsWith("ETABS ", StringComparison.Ordinal) && title.Contains(" - "));
-            if (main == 0) throw new McpException("Could not find the owned ETABS main window.");
+            if (main == 0) throw new McpException("slab_dialog_failed: Could not find the owned ETABS main window.");
             var menu = AutomationElement.FromHandle(main);
             foreach (string name in new[] { "Design", "Concrete Slab Design", "Select Stories for Design..." })
             {
                 var condition = new AndCondition(new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.MenuItem),
                     new PropertyCondition(AutomationElement.NameProperty, name));
                 menu = menu.FindFirst(TreeScope.Descendants, condition)
-                    ?? throw new McpException($"ETABS menu item '{name}' is unavailable.");
-                if (!menu.Current.IsEnabled) throw new McpException($"ETABS has disabled '{name}' for this model.");
+                    ?? throw new McpException($"slab_dialog_failed: ETABS menu item '{name}' is unavailable.");
+                if (!menu.Current.IsEnabled) throw new McpException($"slab_dialog_failed: ETABS has disabled '{name}' for this model.");
                 if (name == "Select Stories for Design...")
                     ((InvokePattern)menu.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
                 else
@@ -82,7 +82,7 @@ internal static class SlabStoryDialog
             }
             stop.WaitHandle.WaitOne(80);
         }
-        throw new McpException("Timed out confirming the ETABS slab story selection.");
+        throw new McpException("slab_dialog_failed: Timed out confirming the ETABS slab story selection.");
     }
 
     private static string Text(nint h, bool className = false)
@@ -115,26 +115,26 @@ internal static class SlabStoryDialog
             for (int i = 0; i < count; i++)
             {
                 int length = (int)SendMessage(list, LB_GETTEXTLEN, i, 0);
-                if (length < 0) throw new McpException("Could not read the ETABS story list.");
+                if (length < 0) throw new McpException("slab_dialog_failed: Could not read the ETABS story list.");
                 var name = new StringBuilder(length + 1);
-                if (ReadText(list, LB_GETTEXT, i, name) < 0) throw new McpException("Could not read an ETABS story name.");
+                if (ReadText(list, LB_GETTEXT, i, name) < 0) throw new McpException("slab_dialog_failed: Could not read an ETABS story name.");
                 names[i] = name.ToString();
                 nint selected = SendMessage(list, LB_GETSEL, i, 0);
-                if (selected < 0) throw new McpException("Could not read the previous ETABS story selection.");
+                if (selected < 0) throw new McpException("slab_dialog_failed: Could not read the previous ETABS story selection.");
                 if (selected != 0) previous.Add(names[i]);
             }
             bool[] wanted = MatchStories(stories, names);
             for (int i = 0; i < count; i++)
                 if (SendMessage(list, LB_SETSEL, wanted[i] ? 1 : 0, i) < 0)
-                    throw new McpException("ETABS could not apply the slab story selection.");
+                    throw new McpException("slab_dialog_failed: ETABS could not apply the slab story selection.");
             // LB_SETSEL changes the native selection without raising WinForms' selection event.
             const uint WM_COMMAND = 0x0111;
             const int LBN_SELCHANGE = 1;
             SendMessage(GetParent(list), WM_COMMAND, (GetDlgCtrlID(list) & 0xffff) | (LBN_SELCHANGE << 16), list);
             for (int i = 0; i < count; i++)
                 if (SendMessage(list, LB_GETSEL, i, 0) != (wanted[i] ? 1 : 0))
-                    throw new McpException("ETABS did not retain the requested slab story selection.");
-            if (!PostMessageW(ok, BM_CLICK, 0, 0)) throw new McpException("Could not confirm the ETABS slab dialog.");
+                    throw new McpException("slab_dialog_failed: ETABS did not retain the requested slab story selection.");
+            if (!PostMessageW(ok, BM_CLICK, 0, 0)) throw new McpException("slab_dialog_failed: Could not confirm the ETABS slab dialog.");
             return previous.ToArray();
         }
         catch
@@ -148,7 +148,7 @@ internal static class SlabStoryDialog
     {
         if (requested == null) return eligible.Select(_ => true).ToArray();
         var unknown = requested.Except(eligible, StringComparer.Ordinal).ToArray();
-        if (unknown.Length > 0) throw new McpException($"Unknown or ineligible slab stories: {string.Join(", ", unknown)}. Eligible stories: {string.Join(", ", eligible)}.");
+        if (unknown.Length > 0) throw new McpException($"unknown_object: Unknown or ineligible slab stories: {string.Join(", ", unknown)}. Eligible stories: {string.Join(", ", eligible)}.");
         return eligible.Select(name => requested.Contains(name, StringComparer.Ordinal)).ToArray();
     }
 }

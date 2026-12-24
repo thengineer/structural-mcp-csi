@@ -37,16 +37,16 @@ internal static class UpgradeConfirmation
         string retry = $"Suggested copy: {plan.SuggestedCopy}. Ask the user, then retry with upgrade=copy (keeps the original) " +
             "or upgrade=inPlace (overwrites; ReadWrite only).";
         if (copyPath is not null && upgrade != UpgradeChoice.Copy)
-            throw new McpException("upgradeCopyPath requires upgrade=copy.");
+            throw new McpException("invalid_input: upgradeCopyPath requires upgrade=copy.");
         switch (upgrade)
         {
             case UpgradeChoice.Copy: return plan.UpgradeDestination("copy", copyPath);
             case UpgradeChoice.InPlace when plan.Mode != OpenMode.ReadWrite:
-                throw new McpException($"upgrade=inPlace requires mode=ReadWrite; mode is {plan.Mode}. " +
+                throw new McpException($"invalid_input: upgrade=inPlace requires mode=ReadWrite; mode is {plan.Mode}. " +
                     "Use upgrade=copy, or mode=ReadWrite after the user agrees to overwrite the original.");
             case UpgradeChoice.InPlace: return plan.UpgradeDestination("inPlace", null);
             case UpgradeChoice.None: break;
-            default: throw new McpException("Unknown upgrade choice.");
+            default: throw new McpException("invalid_input: Unknown upgrade choice.");
         }
         if (elicit is null)
             throw new McpException($"upgrade_required: {change} This client cannot show confirmation forms. {retry}");
@@ -93,7 +93,7 @@ internal static class UpgradeConfirmation
         string? formPath = null;
         if (result.Content.TryGetValue("copyPath", out var path))
         {
-            if (path.ValueKind != JsonValueKind.String) throw new McpException("Invalid upgrade copy path.");
+            if (path.ValueKind != JsonValueKind.String) throw new McpException("invalid_path: Invalid upgrade copy path.");
             formPath = path.GetString();
         }
         return plan.UpgradeDestination(choice.GetString()!, formPath);

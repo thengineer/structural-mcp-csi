@@ -16,7 +16,7 @@ internal sealed class GeometryFile
     internal static double Metres(string unit) => unit switch
     {
         "inch" => 0.0254, "ft" => 0.3048, "micron" => 1e-6, "mm" => 0.001, "cm" => 0.01, "m" => 1,
-        _ => throw new McpException($"Unknown length unit '{unit}'. Use inch, ft, micron, mm, cm, or m.")
+        _ => throw new McpException($"invalid_geometry_file: Unknown length unit '{unit}'. Use inch, ft, micron, mm, cm, or m.")
     };
 
     public static GeometryFile Read(TextReader reader)
@@ -31,14 +31,14 @@ internal sealed class GeometryFile
             if (line.Length == 0) continue;
             if (line is "[units]" or "[nodes]" or "[frames]" or "[areas]")
             {
-                if (!seen.Add(line)) throw new McpException($"Line {lineNumber}: repeated {line}.");
+                if (!seen.Add(line)) throw new McpException($"invalid_geometry_file: Line {lineNumber}: repeated {line}.");
                 section = line;
                 continue;
             }
             string[] f = line.Split('\t');
             try
             {
-                if (f.Any(string.IsNullOrWhiteSpace)) throw new McpException("Empty fields are invalid. Use _ for defaults.");
+                if (f.Any(string.IsNullOrWhiteSpace)) throw new McpException("invalid_geometry_file: Empty fields are invalid. Use _ for defaults.");
                 switch (section)
                 {
                     case "[units]" when f.Length == 1 && geometry.Unit.Length == 0:
@@ -54,39 +54,39 @@ internal sealed class GeometryFile
                     case "[areas]" when f.Length >= 5:
                         geometry.Areas.Add(new(Name(f[0]), Section(f[1]), f[2..]));
                         break;
-                    default: throw new McpException($"Unexpected field count or section '{section}'. See csi://geometry/schema.");
+                    default: throw new McpException($"invalid_geometry_file: Unexpected field count or section '{section}'. See csi://geometry/schema.");
                 }
             }
-            catch (McpException ex) { throw new McpException($"Line {lineNumber}: {ex.Message}", ex); }
+            catch (McpException ex) { throw ToolErrors.Wrap($"Line {lineNumber}: ", ex); }
         }
         if (geometry.Unit.Length == 0 || geometry.Nodes.Count + geometry.Frames.Count + geometry.Areas.Count == 0)
-            throw new McpException("Supply one length unit and at least one geometry record.");
+            throw new McpException("invalid_geometry_file: Supply one length unit and at least one geometry record.");
         return geometry;
     }
 
     public int LocalIndex(string reference)
     {
         if (!int.TryParse(reference, NumberStyles.None, CultureInfo.InvariantCulture, out int n) || n < 1 || n > Nodes.Count)
-            throw new McpException($"Unknown local point '{reference}'. Use a nodes row number or @existing-name.");
+            throw new McpException($"unknown_object: Unknown local point '{reference}'. Use a nodes row number or @existing-name.");
         return n - 1;
     }
 
     private static double Number(string value) =>
         double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out double n) && double.IsFinite(n)
-            ? n : throw new McpException($"Invalid coordinate '{value}'.");
+            ? n : throw new McpException($"invalid_geometry_file: Invalid coordinate '{value}'.");
 
     private static string? Mask(string value) => value == "_" ? null :
-        value.Length == 6 && value.All(c => c is '0' or '1') ? value : throw new McpException($"Invalid mask '{value}'.");
+        value.Length == 6 && value.All(c => c is '0' or '1') ? value : throw new McpException($"invalid_geometry_file: Invalid mask '{value}'.");
 
-    private static string Section(string value) => value == "_" ? throw new McpException("Supply an existing section name.") : Name(value);
+    private static string Section(string value) => value == "_" ? throw new McpException("invalid_geometry_file: Supply an existing section name.") : Name(value);
 
     private static string Name(string value)
     {
         if (value == "_") return "";
         if (!value.StartsWith('"')) return value;
-        if (value.Length < 3 || !value.EndsWith('"')) throw new McpException($"Invalid quoted name {value}.");
+        if (value.Length < 3 || !value.EndsWith('"')) throw new McpException($"invalid_geometry_file: Invalid quoted name {value}.");
         string decoded = value[1..^1].Replace("\"\"", "\"");
-        if (decoded.Replace("\"", "\"\"") != value[1..^1]) throw new McpException($"Invalid quoted name {value}.");
+        if (decoded.Replace("\"", "\"\"") != value[1..^1]) throw new McpException($"invalid_geometry_file: Invalid quoted name {value}.");
         return decoded;
     }
 

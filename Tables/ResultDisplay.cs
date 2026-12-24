@@ -47,7 +47,7 @@ internal static class ResultDisplay
         string[] names = [];
         Check(get(ref count, ref names), operation);
         if (count == 0) return [];
-        if (names == null || names.Length < count) throw new McpException($"{operation} returned an incomplete name list.");
+        if (names == null || names.Length < count) throw new McpException($"csi_error: {operation} returned an incomplete name list.");
         return names.Length == count ? names : names[..count];
     }
 
@@ -66,7 +66,7 @@ internal static class ResultDisplay
         {
             if (options.Groups != null)
             {
-                if (options.Groups.Length == 0) throw new McpException("Supply at least one group or omit groups.");
+                if (options.Groups.Length == 0) throw new McpException("invalid_input: Supply at least one group or omit groups.");
                 Validate(options.Groups.Where(g => !string.Equals(g,"All",StringComparison.OrdinalIgnoreCase)).ToArray(), GroupNames(m), "group");
             }
             if (options.Cases != null || options.Combos != null)
@@ -82,7 +82,7 @@ internal static class ResultDisplay
             }
             if (options.Envelope.HasValue)
             {
-                if (!Enum.IsDefined(options.Envelope.Value)) throw new McpException("Unknown envelope mode.");
+                if (!Enum.IsDefined(options.Envelope.Value)) throw new McpException("invalid_input: Unknown envelope mode.");
                 // Ask CSI for individual steps. A native Max row can discard the identity of
                 // the governing time step before the component-wise min/max is computed.
                 if (session.InstallationId.StartsWith("etabs-", StringComparison.Ordinal) || session.InstallationId.StartsWith("safe-", StringComparison.Ordinal))
@@ -100,9 +100,9 @@ internal static class ResultDisplay
             }
             if (errors.Count > 0)
             {
-                string detail = string.Join(", ", errors.Select(ex => ex.Message));
+                string detail = string.Join(", ", errors.Select(ToolErrors.Text));
                 session.MarkUncertain($"CSI display settings could not be restored: {detail}");
-                throw new McpException(detail, new AggregateException(errors));
+                throw ToolErrors.Wrap("", new AggregateException(errors), errors.Count > 1 ? $" Also: {string.Join(", ", errors.Skip(1).Select(ToolErrors.Text))}" : "");
             }
         }, "CSI display settings could not be restored");
     }
@@ -118,7 +118,7 @@ internal static class ResultDisplay
         var idle = cases.Select(name => statuses.FirstOrDefault(s => s.CaseName == name))
             .Where(s => s?.Status is "Not run" or "Could not start").ToArray();
         if (idle.Length < cases.Length) return;
-        throw new McpException("No results: " + string.Join(", ", idle.Select(s => $"'{s!.CaseName}' ({s.Status})")) +
+        throw new McpException("no_results: No results: " + string.Join(", ", idle.Select(s => $"'{s!.CaseName}' ({s.Status})")) +
             ". Run with run_analysis first.");
     }
 
@@ -126,7 +126,7 @@ internal static class ResultDisplay
     {
         foreach (string name in requested)
             if (string.IsNullOrWhiteSpace(name) || !available.Contains(name))
-                throw new McpException($"Unknown {kind} '{name}'. Use its exact CSI name.");
+                throw new McpException($"unknown_group: Unknown {kind} '{name}'. Use its exact CSI name.{NameSelection.Hint(name, available)}");
     }
 
     private static void Select(string[] requested, GetSelection get, SetSelection set, string kind, Stack<Action> restore)

@@ -31,14 +31,14 @@ public sealed class CsiSessions : IDisposable
             plan.CheckHeader(ModelFileVersion.Read(source));
             var installation = Installation.Resolve(plan.Installation.Id);
             if (installation != plan.Installation)
-                throw new McpException("The selected CSI installation changed since inspection. Retry open_model.");
+                throw new McpException("version_mismatch: The selected CSI installation changed since inspection. Retry open_model.");
             bool copy = !StringComparer.OrdinalIgnoreCase.Equals(source, path);
             if (plan.IsUpgrade && !copy && mode != OpenMode.ReadWrite)
-                throw new McpException("Only ReadWrite can upgrade the source model.");
+                throw new McpException("read_only_session: Only ReadWrite can upgrade the source model.");
             var writer = _sessions.Values.FirstOrDefault(s => !s.IsStale && s.Mode != OpenMode.ReadOnly &&
                 StringComparer.OrdinalIgnoreCase.Equals(path, s.ModelPath));
             if (mode != OpenMode.ReadOnly && writer != null)
-                throw new McpException($"'{path}' already has a save-capable session ({writer.Id}).");
+                throw new McpException($"model_in_use: '{path}' already has a save-capable session ({writer.Id}).");
 
             return Launch(installation, path, mode, application =>
             {
@@ -67,13 +67,13 @@ public sealed class CsiSessions : IDisposable
                     // Consent authorizes this first save on the chosen path, even for a read-only copy.
                     string active = model.GetModelFilename(true);
                     if (!Path.IsPathFullyQualified(active) || !StringComparer.OrdinalIgnoreCase.Equals(Path.GetFullPath(active), path))
-                        throw new McpException($"Expected '{path}' before upgrading, but CSI reports '{active}'.");
-                    CsiSession.Check(model.File.Save(path), $"Save upgraded model '{path}'");
+                        throw new McpException($"model_path_mismatch: Expected '{path}' before upgrading, but CSI reports '{active}'.");
+                    CsiSession.Check(model.File.Save(path), $"Save upgraded model '{path}'", "save_failed");
                     var saved = ModelFileVersion.Read(path);
                     var expected = installation.ExecutableVersion!;
                     if (saved.Product != header.Product || saved.SavedWithVersion.ToString(3) != expected.ToString(3) ||
                         (saved.SavedWithVersion.Revision >= 0 && saved.SavedWithVersion != expected))
-                        throw new McpException($"CSI saved '{path}' with {saved.SavedWithVersion}; expected {expected}.");
+                        throw new McpException($"version_mismatch: CSI saved '{path}' with {saved.SavedWithVersion}; expected {expected}.");
                 }
             }, justSaved: plan.IsUpgrade);
         }, cancellationToken);
@@ -84,17 +84,17 @@ public sealed class CsiSessions : IDisposable
         _sta.InvokeAsync(() =>
         {
             var installation = Installation.Resolve(installationId);
-            if (!Enum.IsDefined(units)) throw new McpException("Unknown CSI unit system.");
-            if (template is null) throw new McpException("Supply a template with a type.");
+            if (!Enum.IsDefined(units)) throw new McpException("invalid_input: Unknown CSI unit system.");
+            if (template is null) throw new McpException("invalid_input: Supply a template with a type.");
             template.CheckProduct(installation.Product);
             if (!Path.IsPathFullyQualified(modelPath))
-                throw new McpException("Supply the absolute path for the new model.");
+                throw new McpException("invalid_path: Supply the absolute path for the new model.");
             string path = Path.GetFullPath(modelPath);
             if (!Path.GetExtension(path).Equals(installation.Extension, StringComparison.OrdinalIgnoreCase))
-                throw new McpException($"Expected a {installation.Extension} model path for {installation.Id}.");
+                throw new McpException($"invalid_path: Expected a {installation.Extension} model path for {installation.Id}.");
             if (Path.Exists(path) || _sessions.Values.Any(s => !s.IsStale && StringComparer.OrdinalIgnoreCase.Equals(s.ModelPath, path)))
-                throw new McpException($"The destination already exists or is open: '{path}'.");
-            if (!Directory.Exists(Path.GetDirectoryName(path))) throw new McpException($"The destination directory must exist: '{path}'.");
+                throw new McpException($"destination_unavailable: The destination already exists or is open: '{path}'.");
+            if (!Directory.Exists(Path.GetDirectoryName(path))) throw new McpException($"directory_not_found: The destination directory must exist: '{path}'.");
 
             return Launch(installation, path, OpenMode.ReadWrite, application =>
             {
@@ -117,8 +117,8 @@ public sealed class CsiSessions : IDisposable
         var output = new FileInfo(path);
         try
         {
-            CsiSession.Check(file.Save(path), $"Save new model to '{path}'");
-            if (output.Length == 0) throw new McpException($"CSI left the new model empty: '{path}'.");
+            CsiSession.Check(file.Save(path), $"Save new model to '{path}'", "save_failed");
+            if (output.Length == 0) throw new McpException($"save_failed: CSI left the new model empty: '{path}'.");
         }
         catch
         {
@@ -196,10 +196,10 @@ public sealed class CsiSessions : IDisposable
             var session = GetLive(sessionId);
             string path = Path.GetFullPath(modelPath);
             var plan = ModelOpenPlan.Prepare(path, ModelFileVersion.Read(path), session.InstallationId, mode, [session.Installation]);
-            if (plan.IsUpgrade) throw new McpException("Switching requires a matching model version. Use open_model for an authorized upgrade.");
+            if (plan.IsUpgrade) throw new McpException("version_mismatch: Switching requires a matching model version. Use open_model for an authorized upgrade.");
             if (_sessions.Values.Any(s => s.Id != sessionId && !s.IsStale && mode != OpenMode.ReadOnly &&
                 s.Mode != OpenMode.ReadOnly && StringComparer.OrdinalIgnoreCase.Equals(s.ModelPath, path)))
-                throw new McpException("The destination already has a save-capable session.");
+                throw new McpException("model_in_use: The destination already has a save-capable session.");
             session.SwitchModel(path, mode, saveChanges, plan);
             return sessionId;
         }, cancellationToken);
@@ -229,7 +229,7 @@ public sealed class CsiSessions : IDisposable
     {
         var session = Get(sessionId);
         if (!session.IsStale) session.Close(saveChanges);
-        else if (saveChanges == true) throw new McpException("Cannot save an exited CSI process. Close with saveChanges false to remove the stale session.");
+        else if (saveChanges == true) throw new McpException("session_exited: Cannot save an exited CSI process. Close with saveChanges false to remove the stale session.");
         return _sessions.Remove(sessionId);
     }, cancellationToken);
 

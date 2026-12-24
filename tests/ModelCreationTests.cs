@@ -94,7 +94,7 @@ public class ModelCreationTests
     [InlineData("""{"type":"gridOnly","stories":2}""", "gridOnly needs typicalStoryHeight, bottomStoryHeight, gridLinesX, gridLinesY, spacingX, spacingY.")]
     [InlineData("""{"type":"blank","stories":2}""", "blank takes no fields; got 'stories'.")]
     public void TemplateArgumentErrorsNameTheField(string json, string message) =>
-        Assert.Equal(message, Assert.Throws<McpException>(() => Template(json)).Message);
+        Assert.Equal("invalid_input: " + message, Assert.Throws<McpException>(() => Template(json)).Message);
 
     [Fact]
     public void SchemaTemplateTypesMatchTheRecords()

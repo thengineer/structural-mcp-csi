@@ -84,7 +84,7 @@ public sealed class ModelTools(CsiSessions sessions)
             JsonValueKind.String => [types.GetString()!],
             JsonValueKind.Array when types.EnumerateArray().All(t => t.ValueKind == JsonValueKind.String) =>
                 types.EnumerateArray().Select(t => t.GetString()!).ToArray(),
-            _ => throw new McpException("Supply a design name, an array of names, or all.")
+            _ => throw new McpException("invalid_input: Supply a design name, an array of names, or all.")
         };
         return sessions.InvokeAsync(sessionId, session => DesignRunner.Run(session, requested, stories, cancellationToken), cancellationToken);
     }
@@ -178,7 +178,7 @@ public sealed class CatalogEndpoints(TableCatalog catalog, CsiSessions sessions)
         {
             if (!StringComparer.OrdinalIgnoreCase.Equals(installationId, s.InstallationId) &&
                 !StringComparer.OrdinalIgnoreCase.Equals(Installation.Resolve(installationId).Id, s.InstallationId))
-                throw new McpException($"Session belongs to {s.InstallationId}.");
+                throw new McpException($"wrong_product: Session belongs to {s.InstallationId}.");
             return TableCatalog.GetLiveFields(s, tableKey);
         }, cancellationToken) : Task.FromResult(catalog.GetFields(installationId, tableKey));
 

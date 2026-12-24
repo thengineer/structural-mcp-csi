@@ -280,6 +280,54 @@ def geometry_is_visible_to_tables(s):
     s.close(session, saveChanges=False)
 
 
+def refused(s, name, **arguments):
+    """The error text of a call that must fail."""
+    try:
+        s.call(name, **arguments)
+    except ToolError as error:
+        return str(error)
+    raise CheckFailed(f"{name} succeeded with {arguments}")
+
+
+def errors_say_what_to_do(s):
+    """Wrong names get a hint, and an empty table is called empty."""
+    session = s.new_template_model("errors", "geometry_template")
+    _, _, assignments = s.read_table(session, s.profile["section_table"])
+    section_column = column(assignments, "AnalSect", "SectProp", "Sect")
+    section = next(row[section_column] for row in assignments if row[section_column])
+    tsv = s.folder / "wrong-section.tsv"
+    tsv.write_text(f"[units]\nm\n[nodes]\n0\t0\t9\t_\t_\n6\t0\t9\t_\t_\n[frames]\n1\t2\t_\t{section}x\n", encoding="utf-8")
+    text = refused(s, "add_geometry", sessionId=session, path=str(tsv))
+    check("unknown_section: " in text and "Frame row 1" in text and f"'{section}'" in text, f"No section hint: {text}")
+    text = refused(s, "read_database", sessionId=session, directory=str(s.folder), tableKeys=[s.profile["frame_table"] + "s"])
+    check("unknown_table: " in text and f"'{s.profile['frame_table']}'" in text, f"No table hint: {text}")
+    if s.product == "SAP2000":
+        # ETABS exports an empty table as a header; SAP2000 27 fails or writes another table instead.
+        for mode in ("Display", "ForEditing"):
+            text = refused(s, "read_database", sessionId=session, directory=str(s.folder),
+                           tableKeys=["Area Material Temperatures"], mode=mode)
+            check("table_empty: " in text, f"{mode} of an empty table: {text}")
+    s.close(session, saveChanges=False)
+
+
+def failed_point_advice_works(s):
+    """SAP2000 27 reports a failure for points in a hidden 2D model (CSI-013). Follow the advice in the error."""
+    session = s.new_template_model("hidden-2d")
+    path = s.model("hidden-2d")
+    tsv = s.folder / "point.tsv"
+    tsv.write_text("[units]\nm\n[nodes]\n1.5\t0\t9\t_\t_\n", encoding="utf-8")
+    try:
+        s.call("add_geometry", sessionId=session, path=str(tsv))
+        s.close(session, saveChanges=False)
+        return  # This release does not have the defect.
+    except ToolError as error:
+        check("object_add_failed: " in str(error) and "visible=true" in str(error), f"Unclear failure: {error}")
+    s.close(session, saveChanges=False)
+    session = s.opened(s.call("open_model", modelPath=path, installationId=s.id, mode="ReadWrite", visible=True))
+    s.call("add_geometry", sessionId=session, path=str(tsv))
+    s.close(session, saveChanges=False)
+
+
 def table_edit_round_trip(s):
     """Export for editing, add a load pattern, apply, and read it back."""
     session = s.opened(s.call("new_blank_model", installationId=s.id, modelPath=s.model("tables"), units="kN_m_C"))
@@ -472,6 +520,8 @@ def etabs_stories(s):
 SCENARIOS = [
     ("lifecycle", lifecycle, {"SAP2000", "ETABS"}),
     ("geometry-tables", geometry_is_visible_to_tables, {"SAP2000", "ETABS"}),
+    ("clear-errors", errors_say_what_to_do, {"SAP2000", "ETABS"}),
+    ("failed-point", failed_point_advice_works, {"SAP2000"}),
     ("table-edit", table_edit_round_trip, {"SAP2000", "ETABS"}),
     ("kept-rows", rows_csi_keeps, {"SAP2000", "ETABS"}),
     ("analysis", analysis_and_results, {"SAP2000", "ETABS"}),
