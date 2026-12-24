@@ -36,6 +36,8 @@ internal sealed class StaDispatcher : IDisposable
     public async Task<T> InvokeAsync<T>(Func<T> action, CancellationToken cancellationToken = default)
     {
         ThrowIfUnavailable();
+        // The CSI thread has its own context; carry the caller's so ToolCall.Current is this call's.
+        var context = ExecutionContext.Capture();
         // Keep the gate for the entire active call, even if a client cancels. CSI may
         // pump messages while inside COM; never post another mutation during that call.
         using var waiting = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _shutdown.Token);
@@ -48,10 +50,18 @@ internal sealed class StaDispatcher : IDisposable
             {
                 ThrowIfUnavailable();
                 cancellationToken.ThrowIfCancellationRequested();
-                return action();
+                return RunWith(context, action);
             }).ConfigureAwait(false);
         }
         finally { _gate.Release(); }
+    }
+
+    private static T RunWith<T>(ExecutionContext? context, Func<T> action)
+    {
+        if (context is null) return action();
+        T result = default!;
+        ExecutionContext.Run(context, _ => result = action(), null);
+        return result;
     }
 
     private void ThrowIfUnavailable()

@@ -17,7 +17,9 @@ Usage data is on by default. You can turn it off at any time (see [Turning it of
 
 ## What is sent
 
-**Each time a tool runs:** the tool name, how long it took, whether it succeeded, the structural-mcp-csi version and the time. If it failed: an error code from a fixed list (such as `file_not_found` or `instance_limit`) and, if CSI returned one, its numeric return code. A random ID links the tool runs of a single structural-mcp-csi run together. A new ID is created each time structural-mcp-csi starts, so separate runs can't be linked.
+**Each time a tool runs:** the tool name, how long it took, whether it succeeded, the CSI program and its major release (such as `etabs` and `23`), the structural-mcp-csi version and the time. If it failed: an error code from a fixed list (such as `file_not_found` or `instance_limit`) and, if CSI or Windows returned one, its numeric code. If the failure was one structural-mcp-csi did not foresee: the kind of .NET exception, from a fixed list, and the place in structural-mcp-csi's own source code where it happened (such as `CsiSessions.LaunchCore:146`). A random ID links the tool runs of a single structural-mcp-csi run together. A new ID is created each time structural-mcp-csi starts, so separate runs can't be linked.
+
+**If ETABS or SAP2000 takes more than a minute on one step of opening:** one message with the tool name, the step (from a fixed list, such as `start`), how long it has been waiting, the CSI program and its major release, the structural-mcp-csi version, the time and the same random ID.
 
 **Once a month:** structural-mcp-csi sends one short message the first time you use it that month. It contains only:
 - the month;
@@ -37,6 +39,10 @@ You can ask your AI assistant to send a feature request with the `request_featur
 
 Describe only the missing feature. Don't include personal, confidential or project details. A copy is saved on your computer in `%LOCALAPPDATA%\structural-mcp-csi\feedback.jsonl`, which you can delete.
 
+## The log on your computer
+
+structural-mcp-csi writes failed tool runs and each step of opening ETABS or SAP2000 to `%LOCALAPPDATA%\structural-mcp-csi\logs\server.log`, so you or your AI assistant can find out what went wrong. It contains full error messages, including file paths and model names. **structural-mcp-csi never sends this file.** It keeps at most about 4 MB (the current file and one older one). You can delete it at any time, or set `STRUCTURAL_MCP_CSI_LOG_PATH` to write it somewhere else.
+
 ## Turning it off
 
 Run this once in PowerShell, then restart your AI client (or ask your AI agent to do it):
@@ -47,7 +53,7 @@ Run this once in PowerShell, then restart your AI client (or ask your AI agent t
 
 This works with every client and overrides any client setting. To turn it back on, run the same command with `'true'`.
 
-This stops all usage data, the monthly message and feature requests. structural-mcp-csi otherwise works exactly the same.
+This stops all usage data, the monthly message and feature requests. The log on your computer is still written. structural-mcp-csi otherwise works exactly the same.
 
 ## Where data goes and how long it's kept
 

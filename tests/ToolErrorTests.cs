@@ -145,8 +145,8 @@ public sealed class ToolErrorTests : IDisposable
             .Concat(root.EnumerateDirectories().Where(d => !skip.Contains(d.Name, StringComparer.OrdinalIgnoreCase))
                 .SelectMany(d => d.EnumerateFiles("*.cs", sources)))
             .Select(f => f.FullName)
-            .SelectMany(f => Regex.Matches(File.ReadAllText(f), @"McpException\(\$?""([a-z][a-z_]+): |Check\(.*, ""([a-z_]+)""\);")
-                .Select(m => m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value))
+            .SelectMany(f => Regex.Matches(File.ReadAllText(f), @"McpException\(\$?""([a-z][a-z_]+): |Check\(.*, ""([a-z_]+)""\);|\.Step\(""[a-z_]+"", ""([a-z_]+)""")
+                .Select(m => m.Groups.Cast<Group>().Skip(1).First(g => g.Success).Value))
             .Distinct().ToArray();
         Assert.Contains("file_not_found", prefixes);
         Assert.Contains("start_failed", prefixes);
@@ -327,7 +327,8 @@ public sealed class ToolErrorTests : IDisposable
         foreach (string secret in new[] { "jane", "Jane", "example.com", "ghp_", "hunter2", machine, "Secret", "tower", @"C:\", "Users" })
             Assert.DoesNotContain(secret, raw);
         string[] allowed = ["server_name", "server_version", "distinct_id", "$geoip_disable", "$process_person_profile",
-            "tool_name", "duration_ms", "outcome", "error_code", "csi_return_code"];
+            "tool_name", "duration_ms", "outcome", "error_code", "csi_return_code",
+            "exception_type", "hresult", "code_location"];
         foreach (var e in events)
         {
             var props = e.GetProperty("properties");

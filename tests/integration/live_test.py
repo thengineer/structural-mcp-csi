@@ -533,15 +533,16 @@ SCENARIOS = [
 
 # ---------------------------------------------------------------------------- runner
 
-def csi_processes():
+def csi_processes(products=None):
     output = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True, check=True).stdout
-    return {int(row[1]): row[0] for row in csv.reader(output.splitlines()) if row and row[0].lower() in CSI_IMAGES}
+    return {int(row[1]): row[0] for row in csv.reader(output.splitlines()) if row and row[0].lower() in CSI_IMAGES
+            and (products is None or row[0].lower().removesuffix(".exe") in products)}
 
 
-def wait_for_exit(before, seconds=90):
+def wait_for_exit(before, products, seconds=90):
     deadline = time.monotonic() + seconds
     while True:
-        leftover = {pid: name for pid, name in csi_processes().items() if pid not in before}
+        leftover = {pid: name for pid, name in csi_processes(products).items() if pid not in before}
         if not leftover or time.monotonic() > deadline:
             return leftover
         time.sleep(2)
@@ -623,7 +624,8 @@ def main():
                 print(f"  {outcome}  {installation['installationId']:<12} {name:<16} {seconds:6.1f}s  {detail[:300]}")
         finally:
             server.close()
-        leftover = wait_for_exit(running)
+        # Only this product: a second run may be testing the other one at the same time.
+        leftover = wait_for_exit(running, {installation["product"].lower()})
         if leftover:
             results.append({"installation": installation["installationId"], "scenario": "process-cleanup",
                             "outcome": "FAIL", "detail": f"CSI processes still running: {leftover}"})

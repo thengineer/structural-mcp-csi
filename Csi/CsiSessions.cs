@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using CSiAPIv1;
 using ModelContextProtocol;
 
@@ -20,6 +21,7 @@ public sealed class CsiSessions : IDisposable
         var header = ModelFileVersion.Read(source);
         var installed = Installation.Discover().Where(i => File.Exists(i.Executable)).ToArray();
         var plan = ModelOpenPlan.Prepare(source, header, installationId, mode, installed);
+        ToolCall.Uses(plan.Installation);
         // Wait for the human outside the STA so other sessions can still do work.
         string path = source;
         if (plan.IsUpgrade)
@@ -40,41 +42,46 @@ public sealed class CsiSessions : IDisposable
             if (mode != OpenMode.ReadOnly && writer != null)
                 throw new McpException($"model_in_use: '{path}' already has a save-capable session ({writer.Id}).");
 
-            return Launch(installation, path, mode, application =>
+            return Launch(installation, path, mode, visible, (application, launch) =>
             {
                 // Check the running API before it sees the file. A launcher that
                 // actually starts a different release must never convert the model.
-                CsiSession.Check(application.ApplicationStart(eUnits.kip_in_F, visible, ""), $"Start {installation.Id}", "start_failed");
-                var model = application.SapModel;
-                string versionText = "";
-                double versionNumber = 0;
-                CsiSession.Check(model.GetVersion(ref versionText, ref versionNumber), "Read running CSI version");
-                if (!Version.TryParse(versionText, out var running) || running.Build < 0 ||
-                    running.ToString(3) != plan.Target.ToString(3) ||
-                    (running.Revision >= 0 && installation.ExecutableVersion!.Revision >= 0 && running != installation.ExecutableVersion))
-                    throw new McpException($"version_mismatch: Running CSI reports '{versionText}', expected {installation.ExecutableVersion}. Open cancelled.");
+                Start(application, launch, installation, eUnits.kip_in_F, visible);
+                var model = launch.Step("check_version", "version_check_failed", "Read running CSI version", () =>
+                {
+                    var running = application.SapModel;
+                    string versionText = "";
+                    double versionNumber = 0;
+                    CsiSession.Check(running.GetVersion(ref versionText, ref versionNumber), "Read running CSI version");
+                    if (!Version.TryParse(versionText, out var version) || version.Build < 0 ||
+                        version.ToString(3) != plan.Target.ToString(3) ||
+                        (version.Revision >= 0 && installation.ExecutableVersion!.Revision >= 0 && version != installation.ExecutableVersion))
+                        throw new McpException($"version_mismatch: Running CSI reports '{versionText}', expected {installation.ExecutableVersion}. Open cancelled.");
+                    return running;
+                });
                 cancellationToken.ThrowIfCancellationRequested();
-                if (copy) plan.CopyForUpgrade(path);
+                if (copy) launch.Step("copy", "copy_failed", $"Copy the model to '{path}' for the upgrade", () => plan.CopyForUpgrade(path));
                 // Keep the verified file stable until CSI has read it. Release this
                 // handle before any authorized save so CSI can replace the native file.
-                using (var input = File.OpenRead(path))
+                launch.Step("open_file", "open_failed", $"Open '{path}'", () =>
                 {
+                    using var input = File.OpenRead(path);
                     plan.CheckHeader(ModelFileVersion.Read(input, path));
-                    CsiSession.Check(model.File.OpenFile(path), $"Open '{path}'", "open_failed");
-                }
-                if (plan.IsUpgrade)
+                    CsiSession.Check(model.File.OpenFile(path), $"Open '{path}'");
+                });
+                if (plan.IsUpgrade) launch.Step("upgrade_save", "upgrade_save_failed", $"Save upgraded model '{path}'", () =>
                 {
                     // Consent authorizes this first save on the chosen path, even for a read-only copy.
                     string active = model.GetModelFilename(true);
                     if (!Path.IsPathFullyQualified(active) || !StringComparer.OrdinalIgnoreCase.Equals(Path.GetFullPath(active), path))
                         throw new McpException($"model_path_mismatch: Expected '{path}' before upgrading, but CSI reports '{active}'.");
-                    CsiSession.Check(model.File.Save(path), $"Save upgraded model '{path}'", "save_failed");
+                    CsiSession.Check(model.File.Save(path), $"Save upgraded model '{path}'");
                     var saved = ModelFileVersion.Read(path);
                     var expected = installation.ExecutableVersion!;
                     if (saved.Product != header.Product || saved.SavedWithVersion.ToString(3) != expected.ToString(3) ||
                         (saved.SavedWithVersion.Revision >= 0 && saved.SavedWithVersion != expected))
-                        throw new McpException($"version_mismatch: CSI saved '{path}' with {saved.SavedWithVersion}; expected {expected}.");
-                }
+                        throw new McpException($"upgrade_save_failed: CSI saved '{path}' with {saved.SavedWithVersion}; expected {expected}.");
+                });
             }, justSaved: plan.IsUpgrade);
         }, cancellationToken);
     }
@@ -96,16 +103,21 @@ public sealed class CsiSessions : IDisposable
                 throw new McpException($"destination_unavailable: The destination already exists or is open: '{path}'.");
             if (!Directory.Exists(Path.GetDirectoryName(path))) throw new McpException($"directory_not_found: The destination directory must exist: '{path}'.");
 
-            return Launch(installation, path, OpenMode.ReadWrite, application =>
+            return Launch(installation, path, OpenMode.ReadWrite, visible, (application, launch) =>
             {
-                CsiSession.Check(application.ApplicationStart(units, visible, ""), $"Start {installation.Id}", "start_failed");
+                Start(application, launch, installation, units, visible);
                 cancellationToken.ThrowIfCancellationRequested();
-                var model = application.SapModel;
                 // InitializeNewModel clears the current model. Always use the handle from our new launch.
-                CsiSession.Check(model.InitializeNewModel(units), "Initialize model");
-                CsiSession.Check(template.Create(model.File), $"Create {template.GetType().Name}");
+                var model = launch.Step("initialize", "initialize_failed", "Initialize model", () =>
+                {
+                    var created = application.SapModel;
+                    CsiSession.Check(created.InitializeNewModel(units), "Initialize model");
+                    return created;
+                });
+                string kind = $"Create {template.GetType().Name}";
+                launch.Step("template", "template_failed", kind, () => CsiSession.Check(template.Create(model.File), kind));
                 cancellationToken.ThrowIfCancellationRequested();
-                SaveNew(model.File, path);
+                launch.Step("save", "save_failed", $"Save new model to '{path}'", () => SaveNew(model.File, path));
             }, justSaved: true);
         }, cancellationToken);
 
@@ -132,30 +144,51 @@ public sealed class CsiSessions : IDisposable
         }
     }
 
-    private Guid Launch(Installation installation, string path, OpenMode mode, Action<cOAPI> loadModel, bool justSaved = false) =>
-        InstanceLimit.Launch(() => LaunchCore(installation, path, mode, loadModel, justSaved));
+    internal static void Start(cOAPI application, LaunchTrace launch, Installation installation, eUnits units, bool visible) =>
+        launch.Step("start", "start_failed", $"Start {installation.Id}", () =>
+            CsiSession.Check(application.ApplicationStart(units, visible, ""), $"Start {installation.Id}"));
 
-    private Guid LaunchCore(Installation installation, string path, OpenMode mode, Action<cOAPI> loadModel, bool justSaved)
+    private Guid Launch(Installation installation, string path, OpenMode mode, bool visible, Action<cOAPI, LaunchTrace> loadModel, bool justSaved = false) =>
+        InstanceLimit.Launch(() =>
+        {
+            using var launch = new LaunchTrace($"{ToolCall.Current?.Tool} {installation.Id} {installation.ExecutableVersion} '{path}' " +
+                $"{mode}, {(visible ? "visible" : "hidden")}, running CSI programs: {InstanceLimit.Running()}");
+            return LaunchCore(installation, path, mode, loadModel, justSaved, launch, static executable =>
+            {
+                cHelper helper = new Helper();
+                return helper.CreateObject(executable);
+            });
+        });
+
+    internal Guid LaunchCore(Installation installation, string path, OpenMode mode, Action<cOAPI, LaunchTrace> loadModel, bool justSaved,
+        LaunchTrace launch, Func<string, cOAPI?> create)
     {
         // Use our own API handle. The globally active object can belong to another engineer.
         var priorPids = ProductPids(installation.Product);
-        cHelper helper = new Helper();
         cOAPI? application = null;
+        Process? process = null;
         try
         {
-            application = helper.CreateObject(installation.Executable)
-                ?? throw new McpException($"start_failed: CSI could not launch {installation.Executable}.");
+            if (!File.Exists(installation.Executable))
+                throw new McpException($"executable_missing: {installation.Product} was not found at '{installation.Executable}'. Repair the installation, or use list_installations to choose another.");
+            application = launch.Step("create_application", "launch_failed", $"Launch {installation.Executable}", () => create(installation.Executable)
+                ?? throw new McpException($"launch_failed: CSI could not launch {installation.Executable}."));
             // Snapshot before loading. Ambiguous PIDs disable screenshots and dialog automation.
             var launched = ProductPids(installation.Product).Except(priorPids).ToArray();
-            loadModel(application);
+            if (launched.Length == 1) process = Track(launched[0]);
+            launch.Note($"process {(launched.Length == 1 ? launched[0].ToString(CultureInfo.InvariantCulture) : "not identified")}");
+            loadModel(application, launch);
             if (launched.Length == 0) launched = ProductPids(installation.Product).Except(priorPids).ToArray();
             var session = new CsiSession(application, installation, path, mode, launched.Length == 1 ? launched[0] : 0);
-            session.CheckModelPath(allowEtabsTextBackup: justSaved);
+            launch.Step("check_path", "model_path_mismatch", "Check the open model's path", () => session.CheckModelPath(allowEtabsTextBackup: justSaved));
+            launch.Note($"ready, session {session.Id}");
             _sessions.Add(session.Id, session);
             return session.Id;
         }
         catch (Exception failure)
         {
+            int? exitCode = null;
+            bool exited = process is not null && HasExited(process, out exitCode);
             Cleanup.TryReport(() =>
             {
                 if (application != null) CsiSession.Check(application.ApplicationExit(false), "Close failed session");
@@ -163,11 +196,44 @@ public sealed class CsiSessions : IDisposable
             if (failure is OperationCanceledException) throw;
             var remaining = ProductPids(installation.Product).Except(priorPids).ToArray();
             string recovery = remaining.Length == 0 ? "" : $" Possible residual {installation.Product} processes: {string.Join(", ", remaining)}. Inspect and close only the failed instance; running processes still count toward the instance limit.";
-            // Keep the failure's own code in front; an unclassified launch failure is a failed start.
-            string code = ToolErrors.Code(failure) is "other" or "unexpected_exception" ? "start_failed" : ToolErrors.Code(failure);
-            string reason = ToolErrors.WithoutCode(ToolErrors.Translate(failure).Message);
+            string code = ToolErrors.Code(failure), reason = ToolErrors.Text(failure);
+            if (exited)
+            {
+                code = "process_exited";
+                reason += $" The {installation.Product} process ended by itself during step '{launch.LastStep}'{(exitCode is { } value ? $" (exit code {value})" : "")}.";
+            }
+            if (code is "launch_failed" or "start_failed" or "process_exited")
+                reason += $" Start {installation.Product} by hand to see whether it shows a license message or another dialog.";
+            launch.Note($"gave up: {code}{(exited ? $", exit code {exitCode}" : "")}, residual processes: {(remaining.Length == 0 ? "none" : string.Join(", ", remaining))}");
             throw new McpException($"{code}: {installation.Id} '{path}': {reason}{recovery}", failure);
         }
+        finally { process?.Dispose(); }
+    }
+
+    private static Process? Track(int pid)
+    {
+        Process? process = null;
+        try
+        {
+            process = Process.GetProcessById(pid);
+            // Windows gives the exit code only to a handle opened while the process runs.
+            _ = process.SafeHandle;
+            return process;
+        }
+        catch (System.ComponentModel.Win32Exception) { return process; }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException) { process?.Dispose(); return null; }
+    }
+
+    private static bool HasExited(Process process, out int? exitCode)
+    {
+        exitCode = null;
+        try
+        {
+            if (!process.HasExited) return false;
+            try { exitCode = process.ExitCode; } catch (InvalidOperationException) { /* Windows did not keep it. */ }
+            return true;
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException) { return false; }
     }
 
     private static HashSet<int> ProductPids(string name)
@@ -181,7 +247,13 @@ public sealed class CsiSessions : IDisposable
     }
 
     private CsiSession Get(Guid id) => _sessions.TryGetValue(id, out var session)
-        ? session : throw new McpException($"unknown_session: Unknown or closed session {id}. Use list_sessions.");
+        ? Used(session) : throw new McpException($"unknown_session: Unknown or closed session {id}. Use list_sessions.");
+
+    private static CsiSession Used(CsiSession session)
+    {
+        ToolCall.Uses(session.Installation);
+        return session;
+    }
 
     private CsiSession GetLive(Guid id)
     {

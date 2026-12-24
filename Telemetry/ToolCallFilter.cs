@@ -19,6 +19,9 @@ internal static class ToolCallFilter
         ToolOutcome outcome = ToolOutcome.Error;
         string errorCode = "other";
         int? csiReturnCode = null;
+        ErrorDetail? detail = null;
+        bool sending = telemetry?.Enabled == true;
+        var call = ToolCall.Current = new ToolCall(name, sending ? telemetry!.RecordStall : null);
         try
         {
             var result = await next(context, token);
@@ -34,14 +37,18 @@ internal static class ToolCallFilter
         {
             errorCode = ToolErrors.Code(ex);
             csiReturnCode = ToolErrors.CsiReturnCode(ex);
+            // Codes the server chose already say what happened. These stand for something unforeseen.
+            if (errorCode is "unexpected_exception" or "csi_error" || LaunchTrace.StepCodes.Contains(errorCode)) detail = ErrorDetail.Of(ex);
+            LocalLog.Default.Error(call, errorCode, Stopwatch.GetElapsedTime(start).TotalMilliseconds, ex);
             var readable = ToolErrors.Translate(ex);
             if (ReferenceEquals(readable, ex)) throw;
             throw readable;
         }
         finally
         {
-            if (telemetry?.Enabled == true)
-                telemetry.RecordToolCall(name, Stopwatch.GetElapsedTime(start).TotalMilliseconds, outcome, errorCode, csiReturnCode);
+            if (sending)
+                telemetry!.RecordToolCall(name, Stopwatch.GetElapsedTime(start).TotalMilliseconds, outcome, errorCode, csiReturnCode, call, detail);
+            ToolCall.Current = null;
         }
     };
 }
