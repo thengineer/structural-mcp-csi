@@ -17,7 +17,13 @@ internal static class ToolErrors
         "invalid_input", "invalid_model_file", "unknown_session", "session_exited", "instance_limit",
         "instance_starting", "upgrade_required", "upgrade_declined", "upgrade_timeout", "no_compatible_installation",
         "version_mismatch", "unknown_installation", "start_failed", "open_failed", "csi_error", "needs_recovery",
-        "worker_stopped", "unexpected_exception", "other"
+        "worker_stopped", "unexpected_exception", "other",
+        "invalid_geometry_file", "invalid_table_file", "unknown_table", "unknown_section", "unknown_object",
+        "unknown_case", "unknown_group", "duplicate_name", "duplicate_object", "read_only_session", "model_locked",
+        "model_not_empty", "wrong_product", "wrong_design_code", "export_required", "export_outdated", "rows_left_out",
+        "table_not_editable", "table_empty", "table_export_failed", "apply_interrupted", "no_results",
+        "object_add_failed", "readback_mismatch", "destination_unavailable", "model_in_use", "model_path_mismatch",
+        "save_failed", "window_unavailable", "screenshot_failed", "slab_dialog_failed", "approval_required", "telemetry_disabled", "delivery_failed"
     }.ToFrozenSet(StringComparer.Ordinal);
 
     private const int SharingViolation = unchecked((int)0x80070020), LockViolation = unchecked((int)0x80070021);
@@ -30,12 +36,28 @@ internal static class ToolErrors
 
     internal static string WithoutCode(string message) => CodeOf(message) is { } code ? message[(code.Length + 2)..] : message;
 
+    /// <summary>The text for the agent without its code, for use inside another message.</summary>
+    internal static string Text(Exception ex) =>
+        ex is AggregateException { InnerExceptions: [var first, ..] } ? Text(first) : WithoutCode(Translate(ex).Message);
+
+    /// <summary>
+    /// Adds context around a failure. The failure's own code moves to the front, so it is never
+    /// buried mid-sentence and telemetry still sees the specific code.
+    /// </summary>
+    internal static McpException Wrap(string before, Exception failure, string after = "")
+    {
+        string code = Code(failure);
+        return new McpException($"{(code == "other" ? "" : code + ": ")}{before}{Text(failure)}{after}", failure);
+    }
+
     internal static string Code(Exception ex) => ex switch
     {
         McpException mcp when CodeOf(mcp.Message) is { } code => code,
         McpProtocolException => "invalid_input",
+        // A specific code from the wrapped failure says more than a return code quoted in the text.
+        McpException { InnerException: { } inner } when Code(inner) is not ("unexpected_exception" or "other" or "csi_error") and var code => code,
         McpException mcp when ReturnCode.IsMatch(mcp.Message) => "csi_error",
-        McpException { InnerException: { } inner } when Code(inner) is not ("unexpected_exception" or "other") and var code => code,
+        McpException { InnerException: { } inner } when Code(inner) is not "other" and var code => code,
         McpException => "other",
         AggregateException { InnerExceptions: [var first, ..] } => Code(first),
         CsiWorkerStoppedException => "worker_stopped",

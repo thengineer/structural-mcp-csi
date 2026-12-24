@@ -43,7 +43,7 @@ public sealed class FeedbackTool
         string? example, Guid? sessionId, CancellationToken cancellationToken, Guid? submittedRequestId = null)
     {
         if (string.IsNullOrWhiteSpace(goal) || string.IsNullOrWhiteSpace(gap) || string.IsNullOrWhiteSpace(neededOutcome))
-            throw new McpException("Supply a nonempty goal, gap, and neededOutcome.");
+            throw new McpException("invalid_input: Supply a nonempty goal, gap, and neededOutcome.");
 
         var requestId = submittedRequestId ?? Guid.NewGuid();
         var entry = new { requestId, timestampUtc = DateTimeOffset.UtcNow,
@@ -77,7 +77,7 @@ public sealed class FeedbackTool
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            throw new McpException($"Could not write local feedback at '{path}': {ex.Message}", ex);
+            throw new McpException($"io_error: Could not write local feedback at '{path}': {ex.Message}", ex);
         }
         return new(requestId);
     }

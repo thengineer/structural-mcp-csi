@@ -10,7 +10,7 @@ internal static class InstanceLimit
 
     internal static int Maximum(string? setting) => string.IsNullOrWhiteSpace(setting) ? DefaultMaximum :
         int.TryParse(setting, out int value) && value > 0 ? value :
-        throw new McpException("STRUCTURAL_MCP_CSI_MAX_INSTANCES must be a positive integer (default 3).");
+        throw new McpException("invalid_input: STRUCTURAL_MCP_CSI_MAX_INSTANCES must be a positive integer (default 3).");
 
     // Serialize the capacity check and launch across stdio servers on this desktop.
     // Count all actual CSI application processes, including manually opened or orphaned

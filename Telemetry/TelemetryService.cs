@@ -86,11 +86,11 @@ public sealed class TelemetryService : IHostedService, IDisposable
 
     internal async Task SubmitFeedbackAsync(Guid requestId, string goal, string gap, string neededOutcome, string? example, bool approved, CancellationToken cancellationToken)
     {
-        if (!approved) throw new ModelContextProtocol.McpException("Explicit user approval of the exact feedback text is required before submission.");
-        if (!Enabled) throw new ModelContextProtocol.McpException("Feedback submission is disabled because telemetry is opted out or not configured.");
+        if (!approved) throw new ModelContextProtocol.McpException("approval_required: Explicit user approval of the exact feedback text is required before submission.");
+        if (!Enabled) throw new ModelContextProtocol.McpException("telemetry_disabled: Feedback submission is disabled because telemetry is opted out or not configured.");
         if (string.IsNullOrWhiteSpace(goal) || string.IsNullOrWhiteSpace(gap) || string.IsNullOrWhiteSpace(neededOutcome) ||
             !CanShare(goal) || !CanShare(gap) || !CanShare(neededOutcome) || (example is not null && !CanShare(example)))
-            throw new ModelContextProtocol.McpException("Feedback must contain nonempty required fields, at most 4000 characters per field, and no detected IP addresses.");
+            throw new ModelContextProtocol.McpException("invalid_input: Feedback must contain nonempty required fields, at most 4000 characters per field, and no detected IP addresses.");
         var properties = CommonProperties();
         properties["request_id"] = requestId.ToString();
         properties["goal"] = goal;
@@ -102,7 +102,7 @@ public sealed class TelemetryService : IHostedService, IDisposable
         try { await _client.SendAsync([new("mcp_feature_request", DateTimeOffset.UtcNow, properties)], cancellationToken); }
         catch (Exception ex) when (ex is System.Net.Http.HttpRequestException or OperationCanceledException or IOException)
         {
-            throw new ModelContextProtocol.McpException($"Feedback delivery was not confirmed (request {requestId}). No local-only request was created.", ex);
+            throw new ModelContextProtocol.McpException($"delivery_failed: Feedback delivery was not confirmed (request {requestId}). No local-only request was created.", ex);
         }
     }
 

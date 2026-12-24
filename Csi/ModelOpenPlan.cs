@@ -13,7 +13,7 @@ internal sealed record ModelOpenPlan(string Source, ModelFileVersion Header, Ins
     internal static ModelOpenPlan Prepare(string source, ModelFileVersion header, string? installationId,
         OpenMode mode, Installation[] installed)
     {
-        if (!Enum.IsDefined(mode)) throw new McpException("Unknown open mode.");
+        if (!Enum.IsDefined(mode)) throw new McpException("invalid_input: Unknown open mode.");
         var saved = header.SavedWithVersion;
         var family = installed.Where(i => i.Product.Equals(header.Product, StringComparison.OrdinalIgnoreCase)).ToArray();
         var candidates = family.Where(i => i.ExecutableVersion is { } v && (saved.Revision < 0 || v.Revision >= 0))
@@ -41,20 +41,20 @@ internal sealed record ModelOpenPlan(string Source, ModelFileVersion Header, Ins
     internal string UpgradeDestination(string choice, string? copyPath)
     {
         if (choice == "inPlace" && Mode == OpenMode.ReadWrite) return Source;
-        if (choice != "copy") throw new McpException("Upgrade was not authorized for this open mode.");
+        if (choice != "copy") throw new McpException("invalid_input: Upgrade was not authorized for this open mode.");
         string path = string.IsNullOrWhiteSpace(copyPath) ? SuggestedCopy : copyPath;
-        if (!Path.IsPathFullyQualified(path)) throw new McpException("Choose an absolute path for the upgrade copy.");
+        if (!Path.IsPathFullyQualified(path)) throw new McpException("invalid_path: Choose an absolute path for the upgrade copy.");
         path = Path.GetFullPath(path);
         if (!Installation.Extension.Equals(Path.GetExtension(path), StringComparison.OrdinalIgnoreCase) ||
             !Directory.Exists(Path.GetDirectoryName(path)) || Path.Exists(path) || StringComparer.OrdinalIgnoreCase.Equals(Source, path))
-            throw new McpException($"Choose a new {Installation.Extension} file in an existing directory. '{path}' is unavailable.");
+            throw new McpException($"destination_unavailable: Choose a new {Installation.Extension} file in an existing directory. '{path}' is unavailable.");
         return path;
     }
 
     internal void CheckHeader(ModelFileVersion current)
     {
         if (current != Header)
-            throw new McpException($"The model version changed since inspection of '{Source}'. Retry open_model.");
+            throw new McpException($"version_mismatch: The model version changed since inspection of '{Source}'. Retry open_model.");
     }
 
     internal void CopyForUpgrade(string destination)

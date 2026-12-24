@@ -39,24 +39,24 @@ internal sealed class CsiSession(cOAPI application, Installation installation, s
     {
         RequireEditAccess();
         CheckModelPath();
-        Check(SapModel.File.Save(ModelPath), $"Save {ModelPath}");
+        Check(SapModel.File.Save(ModelPath), $"Save {ModelPath}", "save_failed");
         CheckModelPath(allowEtabsTextBackup: true);
     }
 
     internal ModelUnits SetPresentUnits(eUnits units)
     {
         RequireKnownIntegrity();
-        if (!Enum.IsDefined(units)) throw new McpException("Unknown CSI unit system.");
+        if (!Enum.IsDefined(units)) throw new McpException("invalid_input: Unknown CSI unit system.");
         Check(SapModel.SetPresentUnits(units), "Set present units");
         InvalidateExports();
-        if (SapModel.GetPresentUnits() != units) throw new McpException("CSI did not retain requested present units.");
+        if (SapModel.GetPresentUnits() != units) throw new McpException("readback_mismatch: CSI did not retain requested present units.");
         return GetPresentUnits();
     }
 
     internal void SwitchModel(string path, OpenMode mode, bool saveChanges, ModelOpenPlan plan)
     {
         CheckModelPath();
-        if (saveChanges && Mode != OpenMode.ReadWrite) throw new McpException("Explicit save requires ReadWrite.");
+        if (saveChanges && Mode != OpenMode.ReadWrite) throw new McpException("read_only_session: Explicit save requires ReadWrite.");
         string versionText = ""; double versionNumber = 0;
         Check(SapModel.GetVersion(ref versionText, ref versionNumber), "Read running CSI version");
         if (!Version.TryParse(versionText, out var running) || running.Build < 0 || running.ToString(3) != plan.Target.ToString(3) ||
@@ -64,7 +64,7 @@ internal sealed class CsiSession(cOAPI application, Installation installation, s
             throw new McpException($"version_mismatch: Running CSI version '{versionText}' does not match the destination version {plan.Target}.");
         if (saveChanges)
         {
-            Check(SapModel.File.Save(ModelPath), $"Save {ModelPath}");
+            Check(SapModel.File.Save(ModelPath), $"Save {ModelPath}", "save_failed");
             CheckModelPath(allowEtabsTextBackup: true);
         }
         try
@@ -139,12 +139,12 @@ internal sealed class CsiSession(cOAPI application, Installation installation, s
                 return;
             }
         }
-        throw new McpException($"Session {Id} expected '{ModelPath}', but CSI reports '{actual}'.");
+        throw new McpException($"model_path_mismatch: Session {Id} expected '{ModelPath}', but CSI reports '{actual}'.");
     }
 
     public void RequireEditAccess()
     {
-        if (Mode != OpenMode.ReadWrite) throw new McpException($"This operation requires ReadWrite. This session is {Mode}.");
+        if (Mode != OpenMode.ReadWrite) throw new McpException($"read_only_session: This operation requires ReadWrite. This session is {Mode}.");
         RequireKnownIntegrity();
     }
 
@@ -154,7 +154,7 @@ internal sealed class CsiSession(cOAPI application, Installation installation, s
     public EditSnapshot GetEditSnapshot(string csvPath, string tableKey)
     {
         if (!_exports.TryGetValue(csvPath, out var snapshot) || snapshot.TableKey != tableKey)
-            throw new McpException($"Export '{tableKey}' to this directory with ForEditing in this session first.");
+            throw new McpException($"export_required: Export '{tableKey}' to this directory with ForEditing in this session first.");
         return snapshot;
     }
 
@@ -168,7 +168,7 @@ internal sealed class CsiSession(cOAPI application, Installation installation, s
         Check(SapModel.Analyze.GetRunCaseFlag(ref count, ref names, ref flags), "Read analysis run flags");
         if (count == 0) return ([], []);
         if (names == null || flags == null || names.Length < count || flags.Length < count)
-            throw new McpException("CSI returned incomplete analysis run flags.");
+            throw new McpException("csi_error: CSI returned incomplete analysis run flags.");
         return (names[..count], flags[..count]);
     }
 
@@ -179,7 +179,7 @@ internal sealed class CsiSession(cOAPI application, Installation installation, s
         for (int i = changed.Count - 1; i >= 0; i--)
         {
             try { Check(SapModel.Analyze.SetRunCaseFlag(changed[i].Name, changed[i].Run, false), "Restore"); }
-            catch (Exception ex) { failed.Add($"'{changed[i].Name}' to {(changed[i].Run ? "Run" : "Do Not Run")} ({ex.Message})"); }
+            catch (Exception ex) { failed.Add($"'{changed[i].Name}' to {(changed[i].Run ? "Run" : "Do Not Run")} ({ToolErrors.Text(ex)})"); }
         }
         return failed.Count == 0 ? null : $"Run flags could not be restored: {string.Join(", ", failed)}.";
     }
@@ -190,7 +190,7 @@ internal sealed class CsiSession(cOAPI application, Installation installation, s
     /// </summary>
     public AnalysisRunResult RunAnalysis(string[]? cases = null)
     {
-        if (Mode == OpenMode.ReadOnly) throw new McpException("ReadOnly sessions cannot run analysis.");
+        if (Mode == OpenMode.ReadOnly) throw new McpException("read_only_session: ReadOnly sessions cannot run analysis.");
         RequireKnownIntegrity();
         // An empty list means the same as none: run what the model has flagged.
         if (cases is { Length: 0 }) cases = null;
@@ -213,7 +213,7 @@ internal sealed class CsiSession(cOAPI application, Installation installation, s
             catch (Exception ex)
             {
                 if (RestoreRunFlags(changed) is { } stuck) MarkUncertain($"{stuck} Nothing was run.");
-                throw new McpException($"{ToolErrors.WithoutCode(ex.Message)} No analysis was run.", ex);
+                throw ToolErrors.Wrap("", ex, " No analysis was run.");
             }
         }
         // An opened native model already has a path. CSI may save in place as part of this run.
@@ -249,7 +249,7 @@ internal sealed class CsiSession(cOAPI application, Installation installation, s
 
     public AnalysisRunResult RefreshAnalysis()
     {
-        var attempt = _lastAnalysis ?? throw new McpException("No analysis has been run in this session.");
+        var attempt = _lastAnalysis ?? throw new McpException("no_results: No analysis has been run in this session.");
         var messages = new List<string>();
         if (attempt.Error != null) messages.Add(attempt.Error);
         AnalysisCaseStatus[] cases = [];
@@ -257,7 +257,7 @@ internal sealed class CsiSession(cOAPI application, Installation installation, s
         SolverDiagnostic[] diagnostics = [];
         AnalysisMessage[] analysisMessages = [];
         try { CheckModelPath(allowEtabsTextBackup: true); cases = ReadCaseStatus(); statusKnown = true; }
-        catch (Exception ex) { messages.Add($"Case status unavailable: {ex.Message}"); }
+        catch (Exception ex) { messages.Add($"Case status unavailable: {ToolErrors.Text(ex)}"); }
         try
         {
             var after = AnalysisLog.Stamp(attempt.Path);
@@ -270,11 +270,11 @@ internal sealed class CsiSession(cOAPI application, Installation installation, s
             }
             else messages.Add("No fresh solver log detected; previous logs are not used as evidence.");
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { messages.Add($"Solver log unavailable: {ex.Message}"); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { messages.Add($"Solver log unavailable: {ToolErrors.Text(ex)}"); }
         if (attempt.BeforeMessages != null && statusKnown)
         {
             try { analysisMessages = ReadAnalysisMessages().Except(attempt.BeforeMessages).ToArray(); }
-            catch (Exception ex) { messages.Add($"Analysis Messages table unavailable: {ex.Message}"); }
+            catch (Exception ex) { messages.Add($"Analysis Messages table unavailable: {ToolErrors.Text(ex)}"); }
         }
         bool allFinished = statusKnown && attempt.Requested != null && attempt.Requested.All(name =>
             cases.Any(c => c.CaseName == name && c.Status == "Finished"));
@@ -313,7 +313,7 @@ internal sealed class CsiSession(cOAPI application, Installation installation, s
             "Read Analysis Messages table");
         if (count == 0) return [];
         int type = Array.IndexOf(fields, "Type"), message = Array.IndexOf(fields, "Message");
-        if (type < 0 || message < 0 || values.Length != count * fields.Length) throw new McpException("Unexpected Analysis Messages schema.");
+        if (type < 0 || message < 0 || values.Length != count * fields.Length) throw new McpException("csi_error: Unexpected Analysis Messages schema.");
         string? Value(int row, string name)
         {
             int col = Array.IndexOf(fields, name);
@@ -358,7 +358,7 @@ internal sealed class CsiSession(cOAPI application, Installation installation, s
         if (code == 0) return new(force.ToString(), length.ToString(), temperature.ToString());
         if (SplitUnits(model.GetPresentUnits()) is { } units) return units;
         Check(code, operation);
-        throw new McpException($"{operation} failed.");
+        throw new McpException($"csi_error: {operation} failed.");
     }
 
     internal static ModelUnits? SplitUnits(eUnits units)
@@ -402,10 +402,10 @@ internal sealed class CsiSession(cOAPI application, Installation installation, s
         }
         catch (Exception ex)
         {
-            MarkUncertain($"Unlock outcome could not be verified: {ex.Message}");
+            MarkUncertain($"Unlock outcome could not be verified: {ToolErrors.Text(ex)}");
             throw;
         }
-        if (locked) throw new McpException("CSI still reports a locked model after unlocking.");
+        if (locked) throw new McpException("model_locked: CSI still reports a locked model after unlocking.");
         MarkModified();
         return new(true, false);
     }
@@ -413,7 +413,7 @@ internal sealed class CsiSession(cOAPI application, Installation installation, s
     public string TakeScreenshot(string path, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (ProcessId == 0) throw new McpException("CSI window ownership was ambiguous at launch. Reopen the session while no other instance is starting.");
+        if (ProcessId == 0) throw new McpException("window_unavailable: CSI window ownership was ambiguous at launch. Reopen the session while no other instance is starting.");
         bool hidden = !_application.Visible();
         return Cleanup.After(() =>
             {
@@ -423,16 +423,26 @@ internal sealed class CsiSession(cOAPI application, Installation installation, s
             () => { if (hidden) Check(_application.Hide(), "Restore hidden CSI window"); }, "Could not restore CSI window visibility");
     }
 
+    /// <summary>False when CSI does not say.</summary>
+    internal bool IsHidden
+    {
+        get
+        {
+            try { return !_application.Visible(); }
+            catch (Exception) { return false; }
+        }
+    }
+
     public void Close(bool? saveChanges = null)
     {
         if (saveChanges == true && Mode != OpenMode.ReadWrite)
-            throw new McpException("Explicit save requires a ReadWrite session.");
+            throw new McpException("read_only_session: Explicit save requires a ReadWrite session.");
         if (Integrity == ModelIntegrity.Uncertain && saveChanges is null && Mode == OpenMode.ReadWrite)
-            throw new McpException($"Automatic save blocked: {IntegrityDetail} Inspect the model and explicitly choose saveChanges true or false.");
+            throw new McpException($"needs_recovery: Automatic save blocked: {IntegrityDetail} Inspect the model and explicitly choose saveChanges true or false.");
         CheckModelPath();
         if (saveChanges ?? Mode == OpenMode.ReadWrite)
         {
-            Check(SapModel.File.Save(ModelPath), $"Save {ModelPath}");
+            Check(SapModel.File.Save(ModelPath), $"Save {ModelPath}", "save_failed");
         }
         Check(_application.ApplicationExit(false), "Close CSI");
     }

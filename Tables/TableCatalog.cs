@@ -14,7 +14,7 @@ public sealed class TableCatalog
         _catalogs.GetOrAdd(installationId, id =>
         {
             var xml = XDocument.Load(Installation.Resolve(id).CatalogPath);
-            var root = xml.Root ?? throw new McpException("The CSI catalog is empty.");
+            var root = xml.Root ?? throw new McpException("csi_error: The CSI catalog is empty.");
             XNamespace ns = root.Name.Namespace;
             return root.Elements(ns + "table").ToDictionary(
                 t => (string)t.Element(ns + "tkey")!, StringComparer.OrdinalIgnoreCase);
@@ -30,17 +30,17 @@ public sealed class TableCatalog
         if (regex)
         {
             try { pattern = new Regex(query, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100)); }
-            catch (ArgumentException ex) { throw new McpException($"Invalid search regex: {ex.Message}"); }
+            catch (ArgumentException ex) { throw new McpException($"invalid_input: Invalid search regex: {ex.Message}"); }
         }
         bool Matches(string text) => pattern?.IsMatch(text) ?? text.Contains(query, StringComparison.OrdinalIgnoreCase);
         try { return ListTables(installationId).Where(t => Matches(t.TableKey) || Matches(t.DisplayName)).ToArray(); }
-        catch (RegexMatchTimeoutException) { throw new McpException("The table search regex exceeded its time limit."); }
+        catch (RegexMatchTimeoutException) { throw new McpException("invalid_input: The table search regex exceeded its time limit."); }
     }
 
     public TableField[] GetFields(string installationId, string tableKey)
     {
         if (!Tables(installationId).TryGetValue(tableKey, out var table))
-            throw new McpException($"Unknown table '{tableKey}' in {installationId}.");
+            throw new McpException($"unknown_table: Unknown table '{tableKey}' in {installationId}.");
         XNamespace ns = table.Name.Namespace;
         return table.Elements(ns + "field").Select(f => new TableField((string)f.Element(ns + "fkey")!,
             (string?)f.Element(ns + "fname") ?? (string)f.Element(ns + "fkey")!, null, null)).ToArray();

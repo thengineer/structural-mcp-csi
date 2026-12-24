@@ -34,6 +34,8 @@ SAP2000 27.1.0 creates objects but reports failure. Probed directly on 2026-12-0
 
 So `add_geometry` fails on SAP2000 27 with "Add point 1 failed (CSI return code 1)" and marks the session uncertain, although the points exist. The same release returns -100 from `GetPresentUnits_2` and `GetDatabaseUnits_2`; reads of present units now fall back to `GetPresentUnits`. ETABS 23.3.2 is not affected. A later SAP2000 27 patch may fix this; check before building a workaround.
 
+Narrowed down on 2026-12-23 (27.1.0): it happens in models from 2D templates (`frame2D`, `beam`) whose window has never been shown, also after saving and reopening hidden. It does not happen in `frame3D` models, or when the 2D model is created or opened with `visible: true`. `add_geometry` now says so in its error; it does not work around it.
+
 **Acceptance check.** Either a SAP2000 27 update fixes it, or `add_geometry` identifies each created object by comparing name lists before and after the call, verifies its coordinates or connectivity, and applies the requested name with `ChangeName`. Then the integration test's geometry-tables scenario passes on SAP2000 27.
 
 ### CSI-010 · Suppress the dialog shown by ETABS template creation
