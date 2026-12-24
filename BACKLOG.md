@@ -54,7 +54,12 @@ On the first ETABS 23 launch of an integration test run, `new_blank_model` faile
 
 ### CSI-007 · Enhanced telemetry
 
-**Scope to define.** Identify the questions current telemetry should help answer, then specify the events, fields, and acceptance checks.
+Tool runs now also say how they turned out (`result`, `design_results`, `csi_warnings`, `model_state`), which CSI tables were involved and which AI client made them. Still open:
+
+- **Size of the job**, in ranges such as 1–10 or 11–100 rows or objects. It separates slow tools from large models and shows where size causes failures.
+- **Server start, and which built-in guides were read.** It shows installations that never lead to a tool run, and whether agents read a guide before a call fails.
+
+**Acceptance check.** Each addition answers a named question, sends only fixed values or numbers, and is described in `PRIVACY.md`.
 
 ## Later
 

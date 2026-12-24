@@ -97,6 +97,7 @@ internal static class CsiTableExchange
         foreach (string key in tableKeys)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            ToolCall.WorksOn(key);
             string path = CsvPath(folder, session, key);
             var snapshot = session.GetEditSnapshot(path, key);
             var fields = TableCatalog.GetLiveFields(session, key);
@@ -117,6 +118,7 @@ internal static class CsiTableExchange
             pending.Add(new(key, path, version, current, submitted, fields));
         }
 
+        ToolCall.WorksOn(null);
         string logPath = Path.Combine(folder, $"csi-import-{Guid.NewGuid():N}.log");
         using var logFile = new StreamWriter(logPath);
         var db = session.SapModel.DatabaseTables;
@@ -130,12 +132,14 @@ internal static class CsiTableExchange
             foreach (var item in pending)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                ToolCall.WorksOn(item.Key);
                 int version = item.Version;
                 var keys = item.Data.FieldKeys;
                 var cells = item.Data.Cells;
                 CsiSession.Check(db.SetTableForEditingArray(item.Key, ref version, ref keys, item.Data.RowCount,
                     ref cells), $"Stage {item.Key}");
             }
+            ToolCall.WorksOn(null);
             cancellationToken.ThrowIfCancellationRequested();
         }
         catch (Exception ex)
@@ -273,6 +277,7 @@ internal static class CsiTableExchange
         var withoutRows = new HashSet<string>(StringComparer.Ordinal);
         foreach (string key in keys)
         {
+            ToolCall.WorksOn(key);
             int i = Array.IndexOf(available, key);
             if (i < 0) throw new McpException($"unknown_table: Unknown model table '{key}'. Use its exact table key; search_table_names finds it.{NameSelection.Hint(key, available)}");
             // CSI import type 2 requires an unlocked model. Type 3 permits both lock states.
@@ -280,6 +285,7 @@ internal static class CsiTableExchange
                 throw new McpException($"table_not_editable: '{key}' cannot be interactively edited (import type {importTypes[i]}, locked={locked}).");
             if (empty is not null && i < empty.Length && empty[i]) withoutRows.Add(key);
         }
+        ToolCall.WorksOn(null);
         return withoutRows;
     }
 
