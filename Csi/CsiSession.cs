@@ -57,27 +57,34 @@ internal sealed class CsiSession(cOAPI application, Installation installation, s
     {
         CheckModelPath();
         if (saveChanges && Mode != OpenMode.ReadWrite) throw new McpException("read_only_session: Explicit save requires ReadWrite.");
-        string versionText = ""; double versionNumber = 0;
-        Check(SapModel.GetVersion(ref versionText, ref versionNumber), "Read running CSI version");
-        if (!Version.TryParse(versionText, out var running) || running.Build < 0 || running.ToString(3) != plan.Target.ToString(3) ||
-            (running.Revision >= 0 && plan.Target.Revision >= 0 && running != plan.Target))
-            throw new McpException($"version_mismatch: Running CSI version '{versionText}' does not match the destination version {plan.Target}.");
-        if (saveChanges)
+        using var launch = new LaunchTrace($"{ToolCall.Current?.Tool} {InstallationId} '{ModelPath}' to '{path}' {mode}, session {Id}");
+        launch.Step("check_version", "version_check_failed", "Read running CSI version", () =>
         {
-            Check(SapModel.File.Save(ModelPath), $"Save {ModelPath}", "save_failed");
+            string versionText = ""; double versionNumber = 0;
+            Check(SapModel.GetVersion(ref versionText, ref versionNumber), "Read running CSI version");
+            if (!Version.TryParse(versionText, out var running) || running.Build < 0 || running.ToString(3) != plan.Target.ToString(3) ||
+                (running.Revision >= 0 && plan.Target.Revision >= 0 && running != plan.Target))
+                throw new McpException($"version_mismatch: Running CSI version '{versionText}' does not match the destination version {plan.Target}.");
+        });
+        if (saveChanges) launch.Step("save", "save_failed", $"Save {ModelPath}", () =>
+        {
+            Check(SapModel.File.Save(ModelPath), $"Save {ModelPath}");
             CheckModelPath(allowEtabsTextBackup: true);
-        }
+        });
         try
         {
             // Restrict switching to same-version files. Prevent an implicit upgrade.
-            using var input = File.OpenRead(path);
-            plan.CheckHeader(ModelFileVersion.Read(input, path));
-            Check(SapModel.File.OpenFile(path), $"Open '{path}' in existing CSI instance", "open_failed");
-            SapModel = _application.SapModel;
+            launch.Step("open_file", "open_failed", $"Open '{path}' in existing CSI instance", () =>
+            {
+                using var input = File.OpenRead(path);
+                plan.CheckHeader(ModelFileVersion.Read(input, path));
+                Check(SapModel.File.OpenFile(path), $"Open '{path}' in existing CSI instance");
+                SapModel = _application.SapModel;
+            });
             ModelPath = path;
             Mode = mode;
             _etabsTextBackupReported = false;
-            CheckModelPath();
+            launch.Step("check_path", "model_path_mismatch", "Check the open model's path", () => CheckModelPath());
             InvalidateExports();
             _lastAnalysis = null;
             Integrity = ModelIntegrity.Ready;

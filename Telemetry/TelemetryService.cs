@@ -52,7 +52,8 @@ public sealed class TelemetryService : IHostedService, IDisposable
         return properties;
     }
 
-    internal void RecordToolCall(string toolName, double durationMs, ToolOutcome outcome, string? errorCode = null, int? csiReturnCode = null)
+    internal void RecordToolCall(string toolName, double durationMs, ToolOutcome outcome, string? errorCode = null, int? csiReturnCode = null,
+        ToolCall? call = null, ErrorDetail? detail = null)
     {
         if (!Enabled) return;
         var properties = CommonProperties();
@@ -67,9 +68,35 @@ public sealed class TelemetryService : IHostedService, IDisposable
             // Only a fixed code and an integer: error messages can contain paths and are never sent.
             properties["error_code"] = errorCode is not null && ToolErrors.Codes.TryGetValue(errorCode, out var code) ? code : "other";
             if (csiReturnCode is { } number) properties["csi_return_code"] = number;
+            if (detail is not null)
+            {
+                properties["exception_type"] = detail.Type;
+                if (detail.HResult is { } hresult) properties["hresult"] = hresult;
+                if (detail.Location is { } location) properties["code_location"] = location;
+            }
         }
+        AddProgram(properties, call);
         _queue.Writer.TryWrite(new("mcp_tool_call", DateTimeOffset.UtcNow, properties));
         ReportCohort();
+    }
+
+    /// <summary>A launch step that is still running. The tool call itself is only recorded when it ends.</summary>
+    internal void RecordStall(ToolCall call, string step, TimeSpan elapsed)
+    {
+        if (!Enabled || !LaunchTrace.StepNames.Contains(step)) return;
+        var properties = CommonProperties();
+        properties["tool_name"] = call.Tool;
+        properties["step"] = step;
+        properties["elapsed_s"] = (int)elapsed.TotalSeconds;
+        AddProgram(properties, call);
+        _queue.Writer.TryWrite(new("launch_stalled", DateTimeOffset.UtcNow, properties));
+    }
+
+    private static void AddProgram(Dictionary<string, object> properties, ToolCall? call)
+    {
+        if (call?.Program is not { } program) return;
+        properties["product"] = program.Product;
+        if (program.Release is { } release) properties["product_release"] = release;
     }
 
     // Sent as its own request, never batched with session events, so the two cannot be linked.

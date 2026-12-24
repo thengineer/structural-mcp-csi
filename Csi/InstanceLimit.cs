@@ -35,6 +35,16 @@ internal static class InstanceLimit
         finally { if (held) mutex.ReleaseMutex(); }
     }
 
+    /// <summary>The CSI programs running now, for the local log.</summary>
+    internal static string Running()
+    {
+        var found = new List<string>();
+        foreach (string product in Products)
+            foreach (var process in Process.GetProcessesByName(product))
+                using (process) found.Add($"{product} {process.Id}");
+        return found.Count == 0 ? "none" : string.Join(", ", found);
+    }
+
     internal static DateTime? ProcessStartTime(int pid)
     {
         if (pid == 0) return null;

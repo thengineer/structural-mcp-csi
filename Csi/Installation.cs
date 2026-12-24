@@ -53,7 +53,7 @@ internal sealed record Installation(string Id, string Root, string Product, stri
 
     public static Installation Resolve(string id)
     {
-        return Resolve(id, Discover().ToArray());
+        return ToolCall.Uses(Resolve(id, Discover().ToArray()));
     }
 
     internal static Installation Resolve(string id, Installation[] available)
