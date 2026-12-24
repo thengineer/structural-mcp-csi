@@ -39,6 +39,11 @@ PROFILES = {
         "geometry_template": {"type": "frame3D", "frameType": "OpenFrame", "stories": 1, "storyHeight": 3.5,
                               "baysX": 1, "bayWidthX": 6, "baysY": 1, "bayWidthY": 6},
         "new_beam": ((0, 5, 3.5), (6, 5, 3.5)),
+        "refuses_duplicate_frames": True,
+        # Has area sections, which the open frame does not.
+        "slab_template": {"type": "frame3D", "frameType": "BeamSlab", "stories": 1, "storyHeight": 3.5,
+                          "baysX": 1, "bayWidthX": 6, "baysY": 1, "bayWidthY": 6},
+        "area_table": "Area Section Assignments",
         "pattern_type_field": "DesignType",
         "vertical_reaction": "F3",
     },
@@ -52,6 +57,8 @@ PROFILES = {
         # Clear of the template's own beams: ETABS refuses a frame that duplicates one.
         "new_beam": ((0, 2.5, 4), (6, 2.5, 4)),
         "refuses_duplicate_frames": True,
+        "swaps_frame_ends": True,
+        "area_section": "Slab1",
         "pattern_type_field": "Type",
         "vertical_reaction": "FZ",
         "combo_table": "Load Combination Definitions",
@@ -310,6 +317,84 @@ def errors_say_what_to_do(s):
     s.close(session, saveChanges=False)
 
 
+def rows_in(path, section):
+    lines = pathlib.Path(path).read_text(encoding="utf-8").splitlines()
+    start = lines.index(f"[{section}]") + 1
+    end = next((k for k in range(start, len(lines)) if lines[k].startswith("[")), len(lines))
+    return [line.split("\t") for line in lines[start:end]]
+
+
+def geometry_is_checked_back(s):
+    """What CSI does with swapped ends, duplicates and shapes it silently drops; measured directly on 2026-12-23."""
+    session = s.new_template_model("readback", "slab_template" if "slab_template" in s.profile else "template")
+    _, _, assignments = s.read_table(session, s.profile["section_table"])
+    section_column = column(assignments, "AnalSect", "SectProp", "Sect")
+    steel = next(row[section_column] for row in assignments if row[section_column])
+    slab = s.profile.get("area_section")
+    if not slab:
+        _, _, areas = s.read_table(session, s.profile["area_table"])
+        slab = next(row[column(areas, "Section", "Sect")] for row in areas)
+    z = s.profile["new_beam"][0][2]
+
+    def tsv(name, nodes, frames=(), areas=()):
+        path = s.folder / f"{name}.tsv"
+        blocks = ["[units]\nm", "[nodes]\n" + "\n".join("\t".join(map(str, (*node, *("_",) * (5 - len(node))))) for node in nodes)]
+        blocks += ["[frames]\n" + "\n".join("\t".join(row) for row in frames)] if frames else []
+        blocks += ["[areas]\n" + "\n".join("\t".join(row) for row in areas)] if areas else []
+        path.write_text("\n".join(blocks) + "\n", encoding="utf-8")
+        return str(path)
+
+    # A beam toward smaller x and a column from top to bottom: accepted, releases stay at their points.
+    first, *notes = s.call("add_geometry", sessionId=session, path=tsv(
+        "swapped", [(5, 1, z, "HI-X"), (2, 1, z, "LO-X"), (1, 5, z, "TOP"), (1, 5, 0, "BASE")],
+        [("1", "2", "IT-BACK", steel, "000011", "000001"), ("3", "4", "IT-DOWN", steel, "000001", "000011")])).splitlines()
+    for i, j, name, _, at_i, at_j in rows_in(first, "frames"):
+        releases = {i: at_i, j: at_j}
+        wanted = {"IT-BACK": {"@HI-X": "000011", "@LO-X": "000001"}, "IT-DOWN": {"@TOP": "000001", "@BASE": "000011"}}[name]
+        check(releases == wanted, f"{name} has releases {releases}, requested {wanted}")
+    swapped = [note for note in notes if f"2 frame orientations were normalized by {s.product}" in note]
+    check(bool(swapped) == bool(s.profile.get("swaps_frame_ends")), f"Unexpected notes: {notes}")
+
+    # Shapes both programs would silently drop are found in the file.
+    text = refused(s, "add_geometry", sessionId=session, path=tsv(
+        "shapes", [(3, 3, z), (3, 3, z), (1, 7, z), (3, 7, z), (5, 7, z), (3, 9, z), (1, 9, z)],
+        [("1", "2", "_", steel)], [("_", slab, "3", "4", "5"), ("_", slab, "3", "6", "4", "7")]))
+    check("3 problems in the geometry file. Nothing was added." in text, f"Shapes not found: {text}")
+
+    # Good rows among refused ones, with a triangle, whose points ETABS is slow to give up: all bad rows named, nothing added.
+    # ETABS moves both ends of IT-NULL onto the story between them and then drops it; SAP2000 drops the flat triangle instead.
+    snaps = bool(s.profile.get("swaps_frame_ends"))
+    gap = 0.0008 if snaps else 0.1
+    nodes = [(2, 1, z), (5, 1, z), (2, 1.0005, z), (3, 3, z + gap), (3, 3, z - gap),
+             (1, 7, z), (3, 7, z), (3, 9, z), (1, 9, z), (4, 11, z), (6, 11, z), (6, 13, z), (8, 11.005, z)]
+    frames = [("1", "2", "_", steel), ("2", "3", "_", steel), ("4", "5", "IT-NULL", steel), ("6", "8", "IT-GOOD", steel)]
+    areas = [("IT-SLAB", slab, "6", "7", "8", "9"), ("_", slab, "8", "7", "6", "9"), ("_", slab, "10", "11", "12"), ("_", slab, "10", "11", "13")]
+    text = refused(s, "add_geometry", sessionId=session, path=tsv("refused", nodes, frames, areas))
+    for row, reason in (("Frame row 1 ", "frame 'IT-BACK' already"), ("Frame row 2 ", "frame 'IT-BACK' already"),
+                        ("Area row 2 ", "area row 1 of this file"),
+                        ("Frame row 3 ", "its ends are 0 m apart") if snaps else ("Area row 4 ", "almost on one line")):
+        line = next((line for line in text.splitlines() if line.startswith(row)), "")
+        check("Likely reason: " in line and reason in line, f"{row}not explained: {text}")
+    check("Nothing was added. 4 of 21 rows failed." in text, f"Wrong count: {text}")
+    state = next(item for item in s.server.tool("list_sessions") if item["sessionId"] == session)
+    check(state["integrity"] != "Uncertain", f"Session needs recovery: {state.get('integrityDetail')}")
+
+    # The corrected file can use the same names, also the one CSI returned for a frame it never created.
+    fixed, *notes = s.call("add_geometry", sessionId=session, path=tsv(
+        "fixed", [(3.5, 3, z), (4, 3, z), (1, 7, z), (3, 7, z), (3, 9, z), (1, 9, z), (4, 3, z)],
+        [("1", "2", "IT-NULL", steel), ("3", "5", "IT-GOOD", steel)], [("IT-SLAB", slab, "3", "4", "5", "6")])).splitlines()
+    check([row[2] for row in rows_in(fixed, "frames")] == ["IT-NULL", "IT-GOOD"], "The names were not free again")
+    check(notes == ["2 new points share their location with another point and were not merged."], f"Unexpected notes: {notes}")
+
+    # A new point on top of one that a beam uses: the new beam goes to that one, which matters for supports.
+    joined, *notes = s.call("add_geometry", sessionId=session, path=tsv(
+        "joined", [(5, 1, z, "IT-TWIN-POINT"), (5, 0.5, z, "IT-FAR")], [("1", "2", "IT-JOINED", steel, "000011", "000001")])).splitlines()
+    (i, j, _, _, at_i, at_j), = rows_in(joined, "frames")
+    check({i: at_i, j: at_j} == {"@HI-X": "000011", "@IT-FAR": "000001"}, f"IT-JOINED: {i} {at_i}, {j} {at_j}")
+    check(any("1 frame or area corner was connected by" in note for note in notes), f"Unexpected notes: {notes}")
+    s.close(session, saveChanges=False)
+
+
 def failed_point_advice_works(s):
     """SAP2000 27 reports a failure for points in a hidden 2D model (CSI-013). Follow the advice in the error."""
     session = s.new_template_model("hidden-2d")
@@ -521,6 +606,7 @@ SCENARIOS = [
     ("lifecycle", lifecycle, {"SAP2000", "ETABS"}),
     ("geometry-tables", geometry_is_visible_to_tables, {"SAP2000", "ETABS"}),
     ("clear-errors", errors_say_what_to_do, {"SAP2000", "ETABS"}),
+    ("geometry-readback", geometry_is_checked_back, {"SAP2000", "ETABS"}),
     ("failed-point", failed_point_advice_works, {"SAP2000"}),
     ("table-edit", table_edit_round_trip, {"SAP2000", "ETABS"}),
     ("kept-rows", rows_csi_keeps, {"SAP2000", "ETABS"}),

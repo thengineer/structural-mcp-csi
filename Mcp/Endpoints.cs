@@ -89,7 +89,7 @@ public sealed class ModelTools(CsiSessions sessions)
         return sessions.InvokeAsync(sessionId, session => DesignRunner.Run(session, requested, stories, cancellationToken), cancellationToken);
     }
 
-    [McpServerTool(Name = "add_geometry", ReadOnly = false, Destructive = true), Description("Add shared points/frames/areas from TSV (preferred over connectivity tables). Needs unlocked ReadWrite; verifies, saves model, returns resolved TSV path. Syntax: resource csi://geometry/schema. Example (literal tabs/newlines): [units]\\nft\\n[nodes]\\n0\\t0\\t0\\t_\\t_\\n10\\t0\\t0\\t_\\t_\\n[frames]\\n1\\t2\\t_\\tDefault (section must exist).")]
+    [McpServerTool(Name = "add_geometry", ReadOnly = false, Destructive = true), Description("Add shared points/frames/areas from TSV (preferred over connectivity tables). Needs unlocked ReadWrite; verifies, saves model, returns resolved TSV path, then any notes on separate lines. Adds all rows or none. Syntax: resource csi://geometry/schema. Example (literal tabs/newlines): [units]\\nft\\n[nodes]\\n0\\t0\\t0\\t_\\t_\\n10\\t0\\t0\\t_\\t_\\n[frames]\\n1\\t2\\t_\\tDefault (section must exist).")]
     public Task<string> AddGeometryAsync(Guid sessionId, string path, CancellationToken cancellationToken = default) =>
         sessions.InvokeAsync(sessionId, session => GeometryImport.Add(session, path, cancellationToken), cancellationToken);
 
