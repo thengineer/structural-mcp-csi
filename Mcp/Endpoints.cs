@@ -114,13 +114,25 @@ public sealed class DatabaseTools(CsiSessions sessions)
     [McpServerTool(Name = "read_database", ReadOnly = false, Destructive = true), Description("Export tables to CSVs in directory. ForEditing needs ReadWrite; new points/frames/areas -> add_geometry, not connectivity tables. Display filters: cases/combos names or * wildcard (giving one excludes the other; omitted or [] = model's selection), groups = union, envelope None = each step, ByCase/AcrossCases = component min/max + governing case/step, omitted = CSI display options. Other result schemas: set valueFields + locationFields ([] = global).")]
     public Task<TableExport[]> ReadDatabaseAsync(Guid sessionId, string directory, string[] tableKeys,
         TableReadMode mode = TableReadMode.Display, string[]? cases = null, string[]? combos = null, string[]? groups = null,
-        ResultEnvelope? envelope = null, string[]? valueFields = null, string[]? locationFields = null, CancellationToken cancellationToken = default) =>
-        sessions.InvokeAsync(sessionId, session => CsiTableExchange.ReadDatabase(session, directory, tableKeys, mode,
+        ResultEnvelope? envelope = null, string[]? valueFields = null, string[]? locationFields = null, CancellationToken cancellationToken = default)
+    {
+        Requests(tableKeys);
+        return sessions.InvokeAsync(sessionId, session => CsiTableExchange.ReadDatabase(session, directory, tableKeys, mode,
             new(cases, combos, groups, envelope, valueFields, locationFields), cancellationToken), cancellationToken);
+    }
 
     [McpServerTool(Name = "apply_database", ReadOnly = false, Destructive = true), Description("Apply edited CSVs from this session's ForEditing export (same directory + tableKeys). Each CSV replaces its whole table: keep the exported rows and add or edit. Leaving existing rows out is refused unless deleteMissingRows=true (deletes them). Check errors, warnings, unverifiedTableKeys before accepting. tablesWithDifferences: rows CSI kept (still in use, see csiWarnings) or added itself; session stays usable, CSI may re-add rows you remove. ETABS user-coefficient seismic: define patterns first, IsAuto=No (Yes may silently skip rows); csi://knowledge/table-import-notes.")]
-    public Task<TableApplyResult> ApplyDatabaseAsync(Guid sessionId, string directory, string[] tableKeys, bool deleteMissingRows = false, CancellationToken cancellationToken = default) =>
-        sessions.InvokeAsync(sessionId, session => CsiTableExchange.ApplyDatabase(session, directory, tableKeys, cancellationToken, deleteMissingRows), cancellationToken);
+    public Task<TableApplyResult> ApplyDatabaseAsync(Guid sessionId, string directory, string[] tableKeys, bool deleteMissingRows = false, CancellationToken cancellationToken = default)
+    {
+        Requests(tableKeys);
+        return sessions.InvokeAsync(sessionId, session => CsiTableExchange.ApplyDatabase(session, directory, tableKeys, cancellationToken, deleteMissingRows), cancellationToken);
+    }
+
+    // For telemetry, which sends only names it finds in CSI's own catalog.
+    internal static void Requests(params string[] tableKeys)
+    {
+        if (ToolCall.Current is { } call) call.Tables = tableKeys;
+    }
 }
 
 [McpServerToolType, McpServerResourceType]
@@ -173,14 +185,17 @@ public sealed class CatalogEndpoints(TableCatalog catalog, CsiSessions sessions)
         catalog.SearchTableNames(installationId, query, regex);
 
     [McpServerTool(Name = "get_table_fields", ReadOnly = true, Destructive = false), Description("Fields of one exact table key. With sessionId: live units + importability.")]
-    public Task<TableField[]> GetTableFieldsAsync(string installationId, string tableKey, Guid? sessionId = null, CancellationToken cancellationToken = default) =>
-        sessionId.HasValue ? sessions.InvokeAsync(sessionId.Value, s =>
+    public Task<TableField[]> GetTableFieldsAsync(string installationId, string tableKey, Guid? sessionId = null, CancellationToken cancellationToken = default)
+    {
+        DatabaseTools.Requests(tableKey);
+        return sessionId.HasValue ? sessions.InvokeAsync(sessionId.Value, s =>
         {
             if (!StringComparer.OrdinalIgnoreCase.Equals(installationId, s.InstallationId) &&
                 !StringComparer.OrdinalIgnoreCase.Equals(Installation.Resolve(installationId).Id, s.InstallationId))
                 throw new McpException($"wrong_product: Session belongs to {s.InstallationId}.");
             return TableCatalog.GetLiveFields(s, tableKey);
         }, cancellationToken) : Task.FromResult(catalog.GetFields(installationId, tableKey));
+    }
 
     [McpServerResource(Name = "all_tables", UriTemplate = "csi://installations/{installationId}/tables", MimeType = "application/json"),
      Description("All table keys and display names in the specified installation's catalog.")]

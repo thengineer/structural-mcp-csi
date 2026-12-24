@@ -330,7 +330,8 @@ public sealed class ToolErrorTests : IDisposable
             Assert.DoesNotContain(secret, raw);
         string[] allowed = ["server_name", "server_version", "distinct_id", "$geoip_disable", "$process_person_profile",
             "tool_name", "duration_ms", "outcome", "error_code", "csi_return_code",
-            "exception_type", "hresult", "code_location"];
+            "exception_type", "hresult", "code_location", "client", "client_version", "model_state", "result", "design_results", "csi_warnings",
+            "tables", "table_count", "failed_table", "tables_not_verified", "tables_with_differences"];
         foreach (var e in events)
         {
             var props = e.GetProperty("properties");

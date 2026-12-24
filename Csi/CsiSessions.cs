@@ -272,7 +272,10 @@ public sealed class CsiSessions : IDisposable
             if (_sessions.Values.Any(s => s.Id != sessionId && !s.IsStale && mode != OpenMode.ReadOnly &&
                 s.Mode != OpenMode.ReadOnly && StringComparer.OrdinalIgnoreCase.Equals(s.ModelPath, path)))
                 throw new McpException("model_in_use: The destination already has a save-capable session.");
-            session.SwitchModel(path, mode, saveChanges, plan);
+            var before = session.Mode;
+            try { session.SwitchModel(path, mode, saveChanges, plan); }
+            finally { RecordState(session); }
+            RecordClosed(before, saveChanges);
             return sessionId;
         }, cancellationToken);
 
@@ -291,17 +294,45 @@ public sealed class CsiSessions : IDisposable
         var session = GetLive(sessionId);
         session.CheckModelPath();
         cancellationToken.ThrowIfCancellationRequested();
-        return action(session);
+        return Recorded(session, action);
     }, cancellationToken);
 
     internal Task<AnalysisRunResult> RefreshAnalysisAsync(Guid sessionId, CancellationToken cancellationToken) =>
-        _sta.InvokeAsync(() => GetLive(sessionId).RefreshAnalysis(), cancellationToken);
+        _sta.InvokeAsync(() => Recorded(GetLive(sessionId), session => session.RefreshAnalysis()), cancellationToken);
+
+    /// <summary>Notes for telemetry what the action achieved and the state it left the model in.</summary>
+    internal static T Recorded<T>(CsiSession session, Func<CsiSession, T> action)
+    {
+        try
+        {
+            T result = action(session);
+            if (ToolCall.Current is { } call) call.Facts = CallFacts.Of(result);
+            return result;
+        }
+        finally { RecordState(session); }
+    }
+
+    private static void RecordState(CsiSession session)
+    {
+        if (ToolCall.Current is { } call) call.ModelState = session.IsStale ? ModelIntegrity.Uncertain : session.Integrity;
+    }
+
+    private static void RecordClosed(OpenMode mode, bool saved)
+    {
+        if (ToolCall.Current is { } call) call.Facts = new(saved ? "saved" : mode == OpenMode.ReadWrite ? "not_saved" : "read_only");
+    }
 
     public Task CloseAsync(Guid sessionId, bool? saveChanges = null, CancellationToken cancellationToken = default) => _sta.InvokeAsync(() =>
     {
         var session = Get(sessionId);
-        if (!session.IsStale) session.Close(saveChanges);
+        if (!session.IsStale)
+        {
+            try { session.Close(saveChanges); }
+            catch { RecordState(session); throw; }
+            RecordClosed(session.Mode, saveChanges ?? session.Mode == OpenMode.ReadWrite);
+        }
         else if (saveChanges == true) throw new McpException("session_exited: Cannot save an exited CSI process. Close with saveChanges false to remove the stale session.");
+        else if (ToolCall.Current is { } call) call.Facts = new("csi_exited");
         return _sessions.Remove(sessionId);
     }, cancellationToken);
 
