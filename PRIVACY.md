@@ -24,6 +24,7 @@ Usage data is on by default. You can turn it off at any time (see [Turning it of
 - **how it turned out**, in fixed words: whether an analysis or design completed, whether CSI kept the table rows as submitted, whether exported tables had rows, whether a model was saved when it was closed, and whether the model's state is known afterwards;
 - **the names of the CSI tables** a tool read or edited, such as `Joint Reactions`, and how many. Only names from the table list that CSI installs with its program are sent, never anything else written in their place, and never what the tables contain;
 - **your AI client**, from a fixed list (such as `claude-code`), and its version number. A client that is not on the list is sent as `other`, without its name or version.
+- **how the question about a problem report ended**, in fixed words: whether you were asked in a form or in the chat, and whether you agreed, declined, closed the form or did not answer. Nothing from a report you did not send is included.
 
 A random ID links the tool runs of a single structural-mcp-csi run together. A new ID is created each time structural-mcp-csi starts, so separate runs can't be linked.
 
@@ -43,7 +44,7 @@ Every installation that started in the same month reports the same start month, 
 
 ## Problem reports
 
-When your AI assistant gets stuck, structural-mcp-csi tells it to draft a report with the `report_problem` tool. You can also ask for one. It is sent only if you approve the exact text. Because you decide about each one, this also works when usage data is turned off. It contains the name of your AI client and model, what the assistant was trying to do, what went wrong or was missing, the error log, the structural-mcp-csi version, the time, a random report ID and, if usage data is on, the random ID of the current run.
+When your AI assistant gets stuck, structural-mcp-csi tells it to draft a report with the `report_problem` tool. You can also ask for one. It is sent only if you approve the exact text. If your AI client can show forms, structural-mcp-csi asks you there directly; otherwise your assistant shows you the question in the chat. In the form you can change the kind of problem and, for a missing feature, the description; your version is what is sent. Because you decide about each one, this also works when usage data is turned off. It contains the name of your AI client and model, the kind of problem (from a fixed list), what the assistant was trying to do and what went wrong or was missing (at most 300 characters each), the relevant part of the error log (at most 3,000 characters), the structural-mcp-csi version, the time, a random report ID and, if usage data is on, the random ID of the current run.
 
 The assistant must first replace file paths and the names of people, companies, projects and models with placeholders. structural-mcp-csi refuses a report in which it finds a file path, a model file name, an email or IP address, an access token, or your Windows user or computer name. It can't recognize every name, so read the text before you approve it. A copy of what was sent is saved on your computer in `%LOCALAPPDATA%\structural-mcp-csi\reports.jsonl`, which you can delete.
 

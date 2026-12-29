@@ -23,6 +23,9 @@ internal sealed class ToolCall(string tool, Action<ToolCall, string, TimeSpan>? 
     /// <summary>The table being worked on, so a failure can name it. As the client wrote it.</summary>
     internal string? Table { get; private set; }
 
+    /// <summary>How the question whether to send a problem report ended, from <see cref="ReportConfirmation.Outcomes"/>.</summary>
+    internal string? ReportPrompt { get; set; }
+
     /// <summary>Marks the table the next steps are about, or null once they concern all of them.</summary>
     internal static void WorksOn(string? table)
     {
