@@ -20,7 +20,7 @@ public class ReportConfirmationTests
         }
     }
 
-    private static readonly ProblemReport Report = new("Test client", ProblemCategory.NoEffect, "Adding beams", "Beams are missing", "first line\nlast line");
+    private static readonly ProblemReport Report = new("Test client", ProblemCategory.NoEffect, "Adding beams", "Beams are missing", "first line\nlast line") { Program = "ETABS 23.3.2.4670" };
 
     // Test answers arrive at once, so by default no answer counts as too fast for a person.
     private static ReportConfirmation Confirmation(double timeoutMs = 30000, double fastestMs = 0) =>
@@ -47,7 +47,7 @@ public class ReportConfirmationTests
             Environment.SetEnvironmentVariable("STRUCTURAL_MCP_CSI_REPORTS_PATH", copy);
             report ??= Report;
             var receipt = await ReportProblemTool.DecideAsync(report, userApproved, telemetry, await confirmation.AskAsync(report, elicit, default), default);
-            return (receipt, call.ReportPrompt!, handler.Bodies.ToArray());
+            return (receipt, call.Facts!.Result, handler.Bodies.ToArray());
         }
         finally
         {
@@ -64,6 +64,7 @@ public class ReportConfirmationTests
         Assert.True(receipt.Sent);
         Assert.Equal("form_approved", outcome);
         Assert.Contains("Beams are missing", Assert.Single(sent));
+        Assert.Contains("\"program\":\"ETABS 23.3.2.4670\"", sent[0]);
     }
 
     [Fact]
@@ -80,6 +81,26 @@ public class ReportConfirmationTests
             Assert.Contains("Do not ask again", receipt.NextStep);
             Assert.Empty(sent);
         }
+    }
+
+    [Fact]
+    public async Task TheKindOfProblemIsKnownWithoutSendingTheReport()
+    {
+        async Task<ProblemCategory?> Kind(ElicitResult answer)
+        {
+            var asked = await Confirmation().AskAsync(Report, Answer(answer), default);
+            var call = ToolCall.Current = new ToolCall("report_problem");
+            // No address is configured, so any attempt to send would fail.
+            var options = new TelemetryOptions("false", null, null);
+            using var client = new HttpClient();
+            using var telemetry = new TelemetryService(options, new PostHogClient(client, options), NullLogger<TelemetryService>.Instance);
+            try { Assert.False((await ReportProblemTool.DecideAsync(Report, false, telemetry, asked, default)).Sent); }
+            finally { ToolCall.Current = null; }
+            return call.ReportCategory;
+        }
+        Assert.Equal(ProblemCategory.NoEffect, await Kind(new() { Action = "cancel" }));
+        Assert.Equal(ProblemCategory.NoEffect, await Kind(Accept(("answer", "Don't send"), ("category", "made up"))));
+        Assert.Equal(ProblemCategory.MissingFeature, await Kind(Accept(("answer", "Don't send"), ("category", "missing_feature"))));
     }
 
     [Fact]
@@ -134,17 +155,17 @@ public class ReportConfirmationTests
     }
 
     [Fact]
-    public async Task TheFormShowsEverythingThatIsSentAndDoesNotPreselectSending()
+    public async Task TheFormShowsEverythingThatIsSentAndNeedsOneConfirmation()
     {
         foreach (var category in ProblemCategories.All)
         {
             ElicitRequestParams? form = null;
             await Confirmation().AskAsync(Report with { Category = category.Category }, (request, _) => { form = request; return ValueTask.FromResult(Accept()); }, default);
             var fields = form!.RequestedSchema!.Properties;
-            foreach (string part in new[] { "Test client", "Adding beams", "first line\nlast line" }) Assert.Contains(part, form.Message.ReplaceLineEndings("\n"));
+            foreach (string part in new[] { "Test client", "ETABS 23.3.2.4670", "Adding beams", "first line\nlast line" }) Assert.Contains(part, form.Message.ReplaceLineEndings("\n"));
             var answer = Assert.IsType<ElicitRequestParams.UntitledSingleSelectEnumSchema>(fields["answer"]);
-            Assert.Equal(["Don't send", "Send"], answer.Enum);
-            Assert.Null(answer.Default);
+            Assert.Equal(["Send", "Don't send"], answer.Enum);
+            Assert.Equal("Send", answer.Default);
             Assert.Equal(category.Code, Assert.IsType<ElicitRequestParams.TitledSingleSelectEnumSchema>(fields["category"]).Default);
             // Only a missing feature can be described in the form; otherwise the text is part of the message.
             bool editable = category.Category == ProblemCategory.MissingFeature;
@@ -170,6 +191,18 @@ public class ReportConfirmationTests
             Assert.StartsWith(code, error.Message);
             Assert.DoesNotContain("Tower", error.Message);
         }
+    }
+
+    [Fact]
+    public void TheProgramComesFromTheServerAndIsTheOneTheUserSaw()
+    {
+        Assert.Equal("ETABS 23.3.2.4670", ToolCall.ProgramName(new("etabs-23", "", "ETABS", ".edb", new(23, 3, 2, 4670))));
+        Assert.Equal("SAP2000 (version unknown)", ToolCall.ProgramName(new("sap2000-22", "", "SAP2000", ".sdb")));
+        Assert.Null(ToolCall.ProgramName(new("jane-27", "", "JanesTower", ".edb")));
+        var confirmation = Confirmation();
+        confirmation.AskedInChat(Report with { Program = "SAP2000 27.1.0.1" });
+        Assert.Equal("SAP2000 27.1.0.1", confirmation.ProgramFor(userApproved: true));
+        Assert.Contains("Program:** ETABS 23.3.2.4670", Report.AskUser());
     }
 
     [Fact]

@@ -104,7 +104,7 @@ public sealed class TelemetryService : IHostedService, IDisposable
     {
         if (call.ModelState is { } state)
             properties["model_state"] = state switch { ModelIntegrity.Ready => "ready", ModelIntegrity.Modified => "modified", _ => "uncertain" };
-        if (call.ReportPrompt is { } asked && ReportConfirmation.Outcomes.TryGetValue(asked, out var prompt)) properties["report_prompt"] = prompt;
+        if (ProblemCategories.All.FirstOrDefault(c => c.Category == call.ReportCategory) is { Code: { } kind }) properties["report_category"] = kind;
         var facts = outcome == ToolOutcome.Success ? call.Facts : null;
         if (facts is not null && CallFacts.Results.TryGetValue(facts.Result, out var result))
         {
@@ -157,6 +157,7 @@ public sealed class TelemetryService : IHostedService, IDisposable
         // Nothing else is sent when usage data is off, so do not let two reports from one run be linked either.
         if (!Enabled) properties["distinct_id"] = reportId.ToString();
         properties["client"] = report.Client;
+        properties["program"] = report.Program;
         properties["category"] = report.Category.Code();
         properties["context"] = report.Context;
         properties["problem"] = report.Problem;

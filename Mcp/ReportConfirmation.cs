@@ -1,4 +1,3 @@
-using System.Collections.Frozen;
 using System.Diagnostics;
 using System.Text.Json;
 using ModelContextProtocol;
@@ -15,14 +14,13 @@ public sealed class ReportConfirmation
 {
     internal const string Send = "Send", DoNotSend = "Don't send";
 
-    /// <summary>How the question ended. Telemetry sends one of these words and nothing else about it.</summary>
-    internal static readonly FrozenSet<string> Outcomes = new[]
-    {
-        "form_approved", "form_declined", "form_dismissed", "form_auto_refused", "form_timed_out", "chat_asked", "chat_approved"
-    }.ToFrozenSet(StringComparer.Ordinal);
-
     private readonly TimeSpan _timeout, _fastestPerson;
     private volatile bool _formsFail;
+    private volatile string? _programInChat;
+
+    /// <summary>The CSI program for the report. After a "yes" in the chat it is the one the user saw there, not one used since.</summary>
+    internal string ProgramFor(bool userApproved) => userApproved && _programInChat is { } shown ? shown : ToolCall.LastProgram;
+    internal void AskedInChat(ProblemReport report) => _programInChat = report.Program;
 
     // 45 s stays below the 60 s after which some clients give up on a tool call. In a test on 2026-12-29 a person
     // needed 0.9 s to press Esc, and an unattended Claude Code run cancelled the form after 0.07 s.
@@ -66,9 +64,10 @@ public sealed class ReportConfirmation
             }
             return (result.Action == "decline" ? "form_declined" : "form_dismissed", report);
         }
-        if (Answer(result, "answer") != Send) return ("form_declined", report);
-        if (Answer(result, "category") is { } code)
-            report = report with { Category = ProblemCategories.Parse(code) };
+        string? category = Answer(result, "category");
+        if (Answer(result, "answer") != Send)
+            return ("form_declined", ProblemCategories.All.FirstOrDefault(c => c.Code == category) is { Code: not null } chosen ? report with { Category = chosen.Category } : report);
+        if (category is not null) report = report with { Category = ProblemCategories.Parse(category) };
         if (Answer(result, "problem") is { } problem) report = report with { Problem = problem };
         return ("form_approved", report);
     }
@@ -82,8 +81,8 @@ public sealed class ReportConfirmation
         bool editable = report.Category == ProblemCategory.MissingFeature;
         var fields = new Dictionary<string, ElicitRequestParams.PrimitiveSchemaDefinition>
         {
-            // First and without a default: a client may preselect the first choice, and a hasty Enter must not send.
-            ["answer"] = new ElicitRequestParams.UntitledSingleSelectEnumSchema { Title = "Send this report?", Enum = [DoNotSend, Send] },
+            // Preselected, so submitting the form is the one confirmation the user gives.
+            ["answer"] = new ElicitRequestParams.UntitledSingleSelectEnumSchema { Title = "Send this report?", Enum = [Send, DoNotSend], Default = Send },
             ["category"] = new ElicitRequestParams.TitledSingleSelectEnumSchema
             {
                 Title = "Kind of problem", Default = report.Category.Code(),

@@ -16,7 +16,9 @@ internal sealed record CallFacts(string Result, string[]? DesignResults = null, 
         "verified", "csi_differences", "not_verified", "csi_errors",                                       // table edits
         "rows", "some_empty", "all_empty",                                                                 // table exports
         "no_results", "failed",                                                                            // design, with completed
-        "saved", "not_saved", "read_only", "csi_exited"                                                    // closing a model
+        "saved", "not_saved", "read_only", "csi_exited",                                                   // closing a model
+        "form_approved", "form_declined", "form_dismissed", "form_auto_refused", "form_timed_out",         // asking to send a problem report
+        "chat_asked", "chat_approved"
     }.ToFrozenSet(StringComparer.Ordinal);
 
     private static readonly FrozenSet<string> DesignTypes = new[]

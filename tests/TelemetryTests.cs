@@ -90,7 +90,7 @@ public class TelemetryTests
             Assert.True(Guid.TryParse(props.GetProperty("distinct_id").GetString(), out _));
             var expect = e.GetProperty("event").GetString() == "mcp_tool_call"
                 ? common.Concat(["tool_name", "duration_ms", "outcome"]).Concat(props.GetProperty("outcome").GetString() == "error" ? ["error_code"] : [])
-                : common.Concat(["report_id", "client", "category", "context", "problem", "error_log"]);
+                : common.Concat(["report_id", "client", "program", "category", "context", "problem", "error_log"]);
             Assert.Equal(expect.Order(), props.EnumerateObject().Select(p => p.Name).Order());
         }
         var ids = events.Select(e => e.GetProperty("properties").GetProperty("distinct_id").GetString()).Distinct().ToArray();
@@ -110,13 +110,17 @@ public class TelemetryTests
         using var client = new HttpClient(handler);
         using var telemetry = NewService(client);
         await telemetry.StartAsync(default);
-        foreach (string outcome in ReportConfirmation.Outcomes.Append("private words"))
-            telemetry.RecordToolCall("report_problem", 1, ToolOutcome.Success, call: new ToolCall("report_problem") { ReportPrompt = outcome });
+        string[] outcomes = ["form_approved", "form_declined", "form_dismissed", "form_auto_refused", "form_timed_out", "chat_asked", "chat_approved"];
+        foreach (string outcome in outcomes.Append("private words"))
+            telemetry.RecordToolCall("report_problem", 1, ToolOutcome.Success, call: new ToolCall("report_problem") { Facts = new(outcome) });
+        telemetry.RecordToolCall("report_problem", 1, ToolOutcome.Success, call: new ToolCall("report_problem") { Facts = new("form_declined"), ReportCategory = ProblemCategory.HowToUnclear });
+        telemetry.RecordToolCall("report_problem", 1, ToolOutcome.Success, call: new ToolCall("report_problem") { ReportCategory = (ProblemCategory)99 });
         await telemetry.SubmitReportAsync(Guid.NewGuid(), Report(), true, default);
         await telemetry.StopAsync(default);
         var events = Events(handler).Select(e => e.GetProperty("properties")).ToArray();
-        Assert.Equal(ReportConfirmation.Outcomes.Order(),
-            events.Where(e => e.TryGetProperty("report_prompt", out _)).Select(e => e.GetProperty("report_prompt").GetString()!).Order());
+        Assert.Equal("how_to_unclear", Assert.Single(events, e => e.TryGetProperty("report_category", out _)).GetProperty("report_category").GetString());
+        Assert.Equal(outcomes.Append("form_declined").Order(),
+            events.Where(e => e.TryGetProperty("result", out _)).Select(e => e.GetProperty("result").GetString()!).Order());
         Assert.DoesNotContain("private words", string.Join("", handler.Bodies));
         Assert.Equal("no_effect", Assert.Single(events, e => e.TryGetProperty("report_id", out _)).GetProperty("category").GetString());
     }

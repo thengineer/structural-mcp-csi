@@ -23,8 +23,8 @@ internal sealed class ToolCall(string tool, Action<ToolCall, string, TimeSpan>? 
     /// <summary>The table being worked on, so a failure can name it. As the client wrote it.</summary>
     internal string? Table { get; private set; }
 
-    /// <summary>How the question whether to send a problem report ended, from <see cref="ReportConfirmation.Outcomes"/>.</summary>
-    internal string? ReportPrompt { get; set; }
+    /// <summary>The kind of problem, whether or not the report was sent. Never the report's text.</summary>
+    internal ProblemCategory? ReportCategory { get; set; }
 
     /// <summary>Marks the table the next steps are about, or null once they concern all of them.</summary>
     internal static void WorksOn(string? table)
@@ -36,8 +36,18 @@ internal sealed class ToolCall(string tool, Action<ToolCall, string, TimeSpan>? 
     internal static Installation Uses(Installation installation)
     {
         if (Current is { } call) call.Installation = installation;
+        if (ProgramName(installation) is { } name) _lastProgram = name;
         return installation;
     }
+
+    private static volatile string _lastProgram = "none";
+    /// <summary>The CSI program this server last worked with and its exact version, for a problem report.</summary>
+    internal static string LastProgram => _lastProgram;
+
+    /// <summary>Such as "ETABS 23.3.2.4670", or null for a product that is not on the fixed list.</summary>
+    internal static string? ProgramName(Installation installation) =>
+        !Products.Contains(installation.Product, StringComparer.OrdinalIgnoreCase) ? null
+            : $"{installation.Product} {installation.ExecutableVersion?.ToString() ?? "(version unknown)"}";
 
     /// <summary>Product from a fixed list and major release, or null when unknown.</summary>
     internal (string Product, int? Release)? Program

@@ -13,21 +13,20 @@ internal sealed record ProblemReport(string Client, ProblemCategory Category, st
 {
     internal const int MaximumText = 300, MaximumLog = 3000;
 
+    /// <summary>CSI program and exact version. Filled in by the server, never by the agent.</summary>
+    internal string Program { get; init; } = "none";
+
     private const string
-        Question = "I got stuck. May I tell the maintainer of structural-mcp-csi, the connection to ETABS and SAP2000, what happened?",
-        Why = "Problems like this can only be fixed if the maintainer hears about them. A fix would help you next time, and other engineers too.",
-        Complete = "This is the full report. Your model and files stay on your computer, and I have replaced names and file paths with placeholders. Please check that nothing confidential is left.",
-        Added = "Only the structural-mcp-csi version, the time and random ID numbers are added. Your name and email are not included. PostHog stores the report in the EU.";
+        Question = "I got stuck. Please approve this report to the maintainer of structural-mcp-csi, so it can be fixed.",
+        Added = "Verify that no confidential info is sent. Only the version, the time and random IDs are added; your model and files are not sent. Data is stored in GDPR compliance with PostHog in the EU.";
 
     /// <summary>What the user sees in the chat before deciding: why it helps, everything that is sent, and that "no" is fine.</summary>
     internal string AskUser() => $"""
         **{Question}**
 
-        {Why}
-
-        {Complete}
-
         {Quote("AI assistant", Client)}
+        >
+        {Quote("Program", Program)}
         >
         {Quote("Kind of problem", Category.Label())}
         >
@@ -39,18 +38,15 @@ internal sealed record ProblemReport(string Client, ProblemCategory Category, st
 
         {Added}
 
-        **Send it?** Reply "yes", "no", or tell me what to change. I will carry on with your task either way.
+        **Send it?** Reply "yes", "no", or tell me what to change.
         """;
 
     /// <summary>The same in plain text for a form. The form's own fields show the category and, if it can be changed, the problem.</summary>
     internal string FormText(bool withProblem) => $"""
         {Question}
 
-        {Why}
-
-        {Complete}
-
         AI assistant: {Client.Trim()}
+        Program: {Program}
 
         What I was doing: {Context.Trim()}
         {(withProblem ? $"\nDetails: {Problem.Trim()}\n" : "")}
@@ -92,7 +88,7 @@ public sealed class ReportProblemTool
     public static async Task<ReportReceipt> ReportProblemAsync(
         [Description("AI client and model, e.g. 'Claude Code, Opus'. Never a person or company.")] string client,
         [Description("Kind of problem; do not repeat it in problem.")] ProblemCategory category,
-        [Description("Task, CSI product and version. Max 300 characters, plain words: the user reads this.")] string context,
+        [Description("Your task. Max 300 characters, plain words: the user reads this.")] string context,
         [Description("Only the specifics, max 300 characters. missing_feature: what it should do. still_fails_after_retry: step, what you tried differently. session_blocked: what worked, what was blocked. no_effect/unexpected_change: what should have/has changed. how_to_unclear: what you searched for.")] string problem,
         [Description("First error and the lines of server.log that explain it, max 3000 characters. Replace paths, model, user, company and project names with <placeholders>. 'none' if no error.")] string errorLog,
         TelemetryService telemetry,
@@ -101,10 +97,14 @@ public sealed class ReportProblemTool
         [Description("true only if the user agreed in the chat after seeing this exact text.")] bool userApproved = false,
         CancellationToken cancellationToken = default)
     {
-        var report = new ProblemReport(client, category, context, problem, errorLog);
+        var report = new ProblemReport(client, category, context, problem, errorLog) { Program = confirmation.ProgramFor(userApproved) };
+        // Known even if the report is refused, declined or never answered.
+        if (ToolCall.Current is { } call) call.ReportCategory = category;
         // Checked before asking, so the user only ever sees text that can be sent.
         report.Check();
-        return await DecideAsync(report, userApproved, telemetry, await confirmation.AskAsync(server, report, cancellationToken), cancellationToken);
+        var receipt = await DecideAsync(report, userApproved, telemetry, await confirmation.AskAsync(server, report, cancellationToken), cancellationToken);
+        if (receipt.ShowUser is not null) confirmation.AskedInChat(report);
+        return receipt;
     }
 
     /// <param name="form">What the form returned, or null when this client has none that works.</param>
@@ -113,7 +113,7 @@ public sealed class ReportProblemTool
     {
         // Where a form reaches the user, only their answer there counts, not the agent's word for it.
         string outcome = form?.Outcome ?? (userApproved ? "chat_approved" : "chat_asked");
-        if (ToolCall.Current is { } call) call.ReportPrompt = outcome;
+        if (ToolCall.Current is { } call) (call.Facts, call.ReportCategory) = (new(outcome), (form?.Report ?? report).Category);
         if (outcome is "form_declined" or "form_dismissed") return new(false, NextStep: UserSaidNo);
         if (outcome is not ("form_approved" or "chat_approved")) return new(false, ShowUser: report.AskUser(), NextStep: AskInChat);
         // The user can change the text in the form; SubmitReportAsync checks it again.
@@ -142,7 +142,7 @@ public sealed class ReportProblemTool
     internal static async Task AppendAsync(string path, Guid reportId, ProblemReport report, CancellationToken cancellationToken)
     {
         var entry = new { reportId, timestampUtc = DateTimeOffset.UtcNow, serverVersion = ServerVersion.Current,
-            client = report.Client, category = report.Category.Code(), context = report.Context, problem = report.Problem, errorLog = report.ErrorLog };
+            client = report.Client, program = report.Program, category = report.Category.Code(), context = report.Context, problem = report.Problem, errorLog = report.ErrorLog };
         byte[] data = JsonSerializer.SerializeToUtf8Bytes(entry);
         path = Path.GetFullPath(path);
         try
