@@ -86,6 +86,16 @@ Until then, the README's "Install in VS Code" link (`vscode:mcp/install`) regist
 
 **Acceptance check.** A win-x64 self-contained tool package installs and starts with `dnx` on a machine with only the .NET 10 SDK. Screenshots and dialog handling pass the integration tests. The registry entry lists both the `mcpb` and `nuget` packages, and VS Code installs the server from its gallery.
 
+### CSI-028 · Sign the program for Windows
+
+`structural-mcp-csi.exe` has no code signature. SmartScreen may warn about it, security software or company policy can block it, and companies that allow only signed programs cannot use it. Claude Desktop can also be set by IT to refuse unsigned extensions (`isDesktopExtensionSignatureRequired`); that needs the `.mcpb` itself signed, not only the program.
+
+Options to compare:
+- **SignPath Foundation**, free for open-source projects. Its terms exclude proprietary components, and it is named as the publisher. Not confirmed that this project qualifies.
+- **Azure Artifact Signing**, paid. Price and eligibility of individual developers not confirmed.
+
+**Acceptance check.** `Get-AuthenticodeSignature` reports `Valid` for the program in the published zip and `.mcpb`, and Claude Desktop installs the `.mcpb` with `isDesktopExtensionSignatureRequired` set to `true`. Then remove the "isn't code-signed" notes from the README.
+
 ### CSI-003 · Search and read installed product and API help
 
 An agent needs to answer modeling and API questions using documentation for the selected CSI release.
