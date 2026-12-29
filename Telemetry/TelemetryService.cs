@@ -53,7 +53,7 @@ public sealed class TelemetryService : IHostedService, IDisposable
     }
 
     internal void RecordToolCall(string toolName, double durationMs, ToolOutcome outcome, string? errorCode = null, int? csiReturnCode = null,
-        ToolCall? call = null, ErrorDetail? detail = null)
+        ToolCall? call = null, ErrorDetail? detail = null, (string Name, string? Version)? client = null, TableCatalog? catalog = null)
     {
         if (!Enabled) return;
         var properties = CommonProperties();
@@ -76,6 +76,12 @@ public sealed class TelemetryService : IHostedService, IDisposable
             }
         }
         AddProgram(properties, call);
+        if (client is { } ai)
+        {
+            properties["client"] = ai.Name;
+            if (ai.Version is { } number) properties["client_version"] = number;
+        }
+        if (call is not null) AddFacts(properties, call, outcome, catalog);
         _queue.Writer.TryWrite(new("mcp_tool_call", DateTimeOffset.UtcNow, properties));
         ReportCohort();
     }
@@ -90,6 +96,34 @@ public sealed class TelemetryService : IHostedService, IDisposable
         properties["elapsed_s"] = (int)elapsed.TotalSeconds;
         AddProgram(properties, call);
         _queue.Writer.TryWrite(new("launch_stalled", DateTimeOffset.UtcNow, properties));
+    }
+
+    private const int MostTables = 20;
+
+    private static void AddFacts(Dictionary<string, object> properties, ToolCall call, ToolOutcome outcome, TableCatalog? catalog)
+    {
+        if (call.ModelState is { } state)
+            properties["model_state"] = state switch { ModelIntegrity.Ready => "ready", ModelIntegrity.Modified => "modified", _ => "uncertain" };
+        var facts = outcome == ToolOutcome.Success ? call.Facts : null;
+        if (facts is not null && CallFacts.Results.TryGetValue(facts.Result, out var result))
+        {
+            properties["result"] = result;
+            if (facts.DesignResults is { Length: > 0 } designs) properties["design_results"] = designs;
+            if (facts.CsiWarnings) properties["csi_warnings"] = true;
+        }
+        if (call.Tables is not { } requested) return;
+        properties["table_count"] = requested.Length;
+        // A client can write any text as a table key. Only names from CSI's own catalog leave the computer.
+        if (catalog is null || call.Installation is not { } installation) return;
+        void Add(string name, IEnumerable<string>? keys)
+        {
+            if (keys is not null && catalog.KnownKeys(installation, keys) is { Length: > 0 } known) properties[name] = known.Distinct().Take(MostTables).ToArray();
+        }
+        Add("tables", requested);
+        Add("tables_not_verified", facts?.NotVerified);
+        Add("tables_with_differences", facts?.WithDifferences);
+        if (outcome == ToolOutcome.Error && call.Table is { } table && catalog.KnownKeys(installation, [table]) is [var failed])
+            properties["failed_table"] = failed;
     }
 
     private static void AddProgram(Dictionary<string, object> properties, ToolCall? call)

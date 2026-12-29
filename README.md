@@ -190,7 +190,7 @@ Then register the executable as above. The build compiles against SAP2000 27's A
 
 ## Privacy
 
-structural-mcp-csi sends anonymous usage data: tool names, timings and outcomes, but never your models, file paths or prompts. Leaving it on helps me make the tools faster and smoother for everyone, but you can [turn it off](PRIVACY.md#turning-it-off) with one command. See [PRIVACY.md](PRIVACY.md) for what's sent and why.
+structural-mcp-csi sends anonymous usage data: tool names, timings and outcomes, the names of the CSI tables used and your AI client, but never your models, file paths or prompts. Leaving it on helps me make the tools faster and smoother for everyone, but you can [turn it off](PRIVACY.md#turning-it-off) with one command. See [PRIVACY.md](PRIVACY.md) for what's sent and why.
 
 ## License
 

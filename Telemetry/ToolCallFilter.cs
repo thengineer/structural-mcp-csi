@@ -45,7 +45,16 @@ internal static class ToolCallFilter
         finally
         {
             if (sending)
-                telemetry!.RecordToolCall(name, Stopwatch.GetElapsedTime(start).TotalMilliseconds, outcome, errorCode, csiReturnCode, call, detail);
+            {
+                double elapsed = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+                try
+                {
+                    var client = context.Server.ClientInfo;
+                    telemetry!.RecordToolCall(name, elapsed, outcome, errorCode, csiReturnCode, call, detail,
+                        ClientName.Of(client?.Name, client?.Version), context.Services?.GetService<TableCatalog>());
+                }
+                catch (Exception ex) { Console.Error.WriteLine($"Could not record this tool run: {ex.GetType().Name}"); } // the answer matters more
+            }
             ToolCall.Current = null;
         }
     };

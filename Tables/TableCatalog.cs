@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Collections.Frozen;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using ModelContextProtocol;
@@ -10,6 +11,8 @@ public sealed class TableCatalog
     private readonly ConcurrentDictionary<string, Dictionary<string, XElement>> _catalogs =
         new(StringComparer.OrdinalIgnoreCase);
 
+    private readonly ConcurrentDictionary<string, FrozenSet<string>> _names = new(StringComparer.OrdinalIgnoreCase);
+
     private Dictionary<string, XElement> Tables(string installationId) =>
         _catalogs.GetOrAdd(installationId, id =>
         {
@@ -19,6 +22,22 @@ public sealed class TableCatalog
             return root.Elements(ns + "table").ToDictionary(
                 t => (string)t.Element(ns + "tkey")!, StringComparer.OrdinalIgnoreCase);
         });
+
+    /// <summary>
+    /// The given keys that CSI's own catalog lists, in the catalog's spelling. Anything else is left out,
+    /// because a client can write any text there. Empty when the installation has no readable catalog.
+    /// </summary>
+    internal string[] KnownKeys(Installation installation, IEnumerable<string> keys)
+    {
+        try
+        {
+            var names = _names.GetOrAdd(installation.CatalogPath, path => XDocument.Load(path).Root!.Elements()
+                .Where(t => t.Name.LocalName == "table").Select(t => t.Elements().FirstOrDefault(e => e.Name.LocalName == "tkey")?.Value)
+                .OfType<string>().ToFrozenSet(StringComparer.OrdinalIgnoreCase));
+            return keys.Select(key => key is not null && names.TryGetValue(key, out var name) ? name : null).OfType<string>().ToArray();
+        }
+        catch (Exception) { return []; }
+    }
 
     public TableInfo[] ListTables(string installationId) => Tables(installationId)
         .Select(pair => new TableInfo(pair.Key,
@@ -48,6 +67,7 @@ public sealed class TableCatalog
 
     internal static TableField[] GetLiveFields(CsiSession session, string tableKey)
     {
+        ToolCall.WorksOn(tableKey);
         int version = 0, count = 0;
         string[] keys = [], names = [], descriptions = [], units = [];
         bool[] importable = [];

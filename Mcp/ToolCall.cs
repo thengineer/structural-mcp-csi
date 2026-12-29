@@ -14,6 +14,21 @@ internal sealed class ToolCall(string tool, Action<ToolCall, string, TimeSpan>? 
     internal string Tool => tool;
     internal Installation? Installation { get; private set; }
 
+    // Each value is replaced as a whole: after a cancellation the CSI thread can still be working on this call.
+    internal CallFacts? Facts { get; set; }
+    /// <summary>State of the model after the call, also when it failed. Null when no session was involved.</summary>
+    internal ModelIntegrity? ModelState { get; set; }
+    /// <summary>Table keys as the client wrote them. Never send these; look them up in CSI's catalog first.</summary>
+    internal string[]? Tables { get; set; }
+    /// <summary>The table being worked on, so a failure can name it. As the client wrote it.</summary>
+    internal string? Table { get; private set; }
+
+    /// <summary>Marks the table the next steps are about, or null once they concern all of them.</summary>
+    internal static void WorksOn(string? table)
+    {
+        if (Current is { } call) call.Table = table;
+    }
+
     /// <summary>Remembers the CSI program a call works with. Pass a resolved installation, never client text.</summary>
     internal static Installation Uses(Installation installation)
     {

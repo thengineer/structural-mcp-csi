@@ -8,6 +8,9 @@
 structural-mcp-csi exists to make AI agents fast and reliable in ETABS and SAP2000. It runs locally on your computer and sends a small amount of usage data, so the maintainer can see where agents are slow or get stuck:
 
 - **Tool runs** (which tool, how long it took, whether it worked and, if not, what kind of error) show which tools are slow, which fail and where agents retry. Those get fixed first, so your agent finishes tasks in fewer steps and with less waiting.
+- **How a tool run turned out** shows when a tool "worked" but didn't give you what you needed, such as an analysis with unfinished load cases.
+- **The names of the CSI tables involved** show which tables cause trouble, and which are used so often that they deserve a tool of their own.
+- **The AI client** shows whether a problem happens only in one of them, such as Claude Code or Codex.
 - **One message per month** counts how many installations are in use, and how many of those that started in a given month are still in use later. Continued use is the clearest sign the tools actually help; a drop shows something isn't working. The country set in Windows shows whether regional work is worth it, such as direct support for Eurocode steel design preferences.
 - **Problem reports**, sent only when you approve them, show what went wrong and what to build next.
 
@@ -17,7 +20,12 @@ Usage data is on by default. You can turn it off at any time (see [Turning it of
 
 ## What is sent
 
-**Each time a tool runs:** the tool name, how long it took, whether it succeeded, the CSI program and its major release (such as `etabs` and `23`), the structural-mcp-csi version and the time. If it failed: an error code from a fixed list (such as `file_not_found` or `instance_limit`) and, if CSI or Windows returned one, its numeric code. If the failure was one structural-mcp-csi did not foresee: the kind of .NET exception, from a fixed list, and the place in structural-mcp-csi's own source code where it happened (such as `CsiSessions.LaunchCore:146`). A random ID links the tool runs of a single structural-mcp-csi run together. A new ID is created each time structural-mcp-csi starts, so separate runs can't be linked.
+**Each time a tool runs:** the tool name, how long it took, whether it succeeded, the CSI program and its major release (such as `etabs` and `23`), the structural-mcp-csi version and the time. If it failed: an error code from a fixed list (such as `file_not_found` or `instance_limit`) and, if CSI or Windows returned one, its numeric code. If the failure was one structural-mcp-csi did not foresee: the kind of .NET exception, from a fixed list, and the place in structural-mcp-csi's own source code where it happened (such as `CsiSessions.LaunchCore:146`). It also includes:
+- **how it turned out**, in fixed words: whether an analysis or design completed, whether CSI kept the table rows as submitted, whether exported tables had rows, whether a model was saved when it was closed, and whether the model's state is known afterwards;
+- **the names of the CSI tables** a tool read or edited, such as `Joint Reactions`, and how many. Only names from the table list that CSI installs with its program are sent, never anything else written in their place, and never what the tables contain;
+- **your AI client**, from a fixed list (such as `claude-code`), and its version number. A client that is not on the list is sent as `other`, without its name or version.
+
+A random ID links the tool runs of a single structural-mcp-csi run together. A new ID is created each time structural-mcp-csi starts, so separate runs can't be linked.
 
 **If ETABS or SAP2000 takes more than a minute on one step of opening:** one message with the tool name, the step (from a fixed list, such as `start`), how long it has been waiting, the CSI program and its major release, the structural-mcp-csi version, the time and the same random ID.
 
@@ -31,7 +39,7 @@ Every installation that started in the same month reports the same start month, 
 
 **If you set a tag:** if you set `STRUCTURAL_MCP_CSI_TELEMETRY_TAG` (meant for developers and testers), its value is sent with tool runs and problem reports, and the monthly message says only that a tag is set.
 
-**Never sent:** your name, email, username, computer name or any lasting user or device ID; your models, file paths, tool inputs or results; your AI prompts or conversations; error messages, except the anonymized ones in a problem report you approve. No cookies or tracking are used. Your IP address reaches PostHog as part of any internet connection, but it is discarded and not used to look up your location.
+**Never sent:** your name, email, username, computer name or any lasting user or device ID; your models, file paths, or what goes into or comes out of a tool, apart from the CSI table names and fixed words above; your AI prompts or conversations; error messages, except the anonymized ones in a problem report you approve. No cookies or tracking are used. Your IP address reaches PostHog as part of any internet connection, but it is discarded and not used to look up your location.
 
 ## Problem reports
 

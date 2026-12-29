@@ -107,6 +107,30 @@ public class TableExchangeTests : IDisposable
     }
 
     [Fact]
+    public void AFailureNamesTheTableItHappenedInAndLeavesTheModelStateKnown()
+    {
+        var call = ToolCall.Current = new ToolCall("apply_database");
+        try
+        {
+            string[] keys = ["First", "Second"];
+            var exports = CsiTableExchange.ReadDatabase(_session, _folder.FullName, keys, TableReadMode.ForEditing);
+            File.WriteAllText(exports[1].CsvPath, "Name\r\nbad,width\r\n");
+            Assert.Throws<McpException>(() => CsiSessions.Recorded(_session, s => CsiTableExchange.ApplyDatabase(s, _folder.FullName, keys)));
+            Assert.Equal("Second", call.Table);
+            Assert.Equal(ModelIntegrity.Ready, call.ModelState);
+            Assert.Null(call.Facts);
+
+            File.WriteAllText(exports[1].CsvPath, "Name\r\nSouth\r\n");
+            _partialApply = true;
+            CsiSessions.Recorded(_session, s => CsiTableExchange.ApplyDatabase(s, _folder.FullName, keys));
+            Assert.Equal("not_verified", call.Facts!.Result);
+            Assert.Equal(["Second"], call.Facts.NotVerified!);
+            Assert.Equal(ModelIntegrity.Uncertain, call.ModelState);
+        }
+        finally { ToolCall.Current = null; }
+    }
+
+    [Fact]
     public void ChangedTableAndLockedModelRejectEditsBeforeStaging()
     {
         string[] keys = ["First"];
