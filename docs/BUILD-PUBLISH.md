@@ -106,7 +106,7 @@ Publish a version with `scripts/release.ps1` on a machine with ETABS and SAP2000
 
 The script stops unless `main` is checked out, clean, identical to `origin/main`, and the tag is new. It runs the unit tests, publishes a self-contained package exactly as the release workflow does, and runs the integration tests against it. Only after you confirm does it create and push the tag `v0.3.0`, which starts the release workflow.
 
-Skip scenarios only for known, logged issues, for example `-Skip 'sap2000-27:geometry-tables'` while CSI-013 is open. Skipped scenarios are printed as SKIP. Use `-Only etabs-23,sap2000-27` to choose installations.
+Skip scenarios only for known, logged issues, and name them as `installation:scenario`, for example `-Skip 'sap2000-27:geometry-tables'`. Skipped scenarios are printed as SKIP. Use `-Only etabs-23,sap2000-27` to choose installations.
 
 The integration tests (`tests/integration/live_test.py`) can also run on their own against any build:
 
