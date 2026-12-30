@@ -25,6 +25,7 @@ public class TableExchangeTests : IDisposable
     private Action? _afterApply;
     private int _importErrors;
     private string _importLog = "";
+    private string _units = "";
 
     public TableExchangeTests()
     {
@@ -63,10 +64,10 @@ public class TableExchangeTests : IDisposable
         return 0;
     }
 
-    private static int Fields(string key, ref int version, ref int count, ref string[] keys, ref string[] names,
+    private int Fields(string key, ref int version, ref int count, ref string[] keys, ref string[] names,
         ref string[] descriptions, ref string[] units, ref bool[] editable)
     {
-        version = 1; count = 1; keys = ["Name"]; names = ["Name"]; descriptions = [""]; units = [""]; editable = [true];
+        version = 1; count = 1; keys = ["Name"]; names = ["Name"]; descriptions = [""]; units = [_units]; editable = [true];
         return 0;
     }
 
@@ -158,8 +159,28 @@ public class TableExchangeTests : IDisposable
         Assert.Equal(new[] { "Second" }, result.UnverifiedTableKeys);
         Assert.Equal(ModelIntegrity.Uncertain, _session.Integrity);
         Assert.Contains(result.ImportLogPath, _session.IntegrityDetail);
+        var mismatch = Assert.Single(result.Mismatches!);
+        Assert.Equal("Second", mismatch.TableKey);
+        Assert.Equal(new[] { "South" }, mismatch.MissingRows);
+        Assert.Contains("South", File.ReadAllText(result.ImportLogPath));
         Assert.Throws<McpException>(() => CsiTableExchange.ApplyDatabase(_session, _folder.FullName, keys));
         Assert.Equal(1, _applies);
+    }
+
+    [Fact]
+    public void ABlockedSessionSaysWhichValueCameBackDifferent()
+    {
+        string[] keys = ["First"];
+        _live["First"] = "2.5";
+        _units = "kip/in";
+        CsiTableExchange.ReadDatabase(_session, _folder.FullName, keys, TableReadMode.ForEditing);
+        _afterApply = () => _live["First"] = "2500";
+        var result = CsiTableExchange.ApplyDatabase(_session, _folder.FullName, keys);
+        Assert.Equal(keys, result.UnverifiedTableKeys);
+        string refusal = Assert.Throws<McpException>(() => CsiTableExchange.ApplyDatabase(_session, _folder.FullName, keys)).Message;
+        Assert.StartsWith("needs_recovery", refusal);
+        Assert.Contains("[kip/in]: submitted '2.5', read back '2500'", refusal);
+        Assert.Contains("unit conversion", refusal);
     }
 
     private TableApplyResult DeleteAllButNorth(string readBack)

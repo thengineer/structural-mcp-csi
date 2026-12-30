@@ -34,7 +34,10 @@ available, except operations that need to change settings or stage table edits.
 ## Recovery
 
 1. Check `list_sessions` or `model_info` for the recorded reason. For a failed table
-   apply, inspect the import log and verified/unverified table keys.
+   apply, inspect the import log and verified/unverified table keys. `mismatches` names
+   each value that came back different: row, field, submitted and read-back value, and
+   whether the edit had changed it. A value nobody edited, or a factor such as 1000,
+   points to a problem in the CSI program: check it there before saving.
 2. Use `show_model_for_recovery` with the session ID to reveal the owned CSI
    application. Inspect its current state and any partial changes.
 3. After review, call `close_model` with `saveChanges: true` to accept and save the

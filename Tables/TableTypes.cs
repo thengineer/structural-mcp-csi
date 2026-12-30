@@ -17,7 +17,14 @@ public sealed record TableExport(string TableKey, string CsvPath, int RowCount);
 public sealed record SkippedImportRows(string TableKey, string[] MissingNames, int SubmittedRows, int ReadBackRows);
 public sealed record TableApplyResult(int ReturnCode, int FatalErrors, int Errors, int Warnings,
     int InformationMessages, string ImportLogPath, string[] VerifiedTableKeys, string[] UnverifiedTableKeys, SkippedImportRows[]? SkippedRows = null,
-    TableDifference[]? TablesWithDifferences = null, string[]? CsiWarnings = null);
+    TableDifference[]? TablesWithDifferences = null, string[]? CsiWarnings = null,
+    TableMismatch[]? Mismatches = null, TableAdjustments[]? AcceptedDifferences = null);
+/// <summary>One cell that came back other than submitted, and why it was or was not accepted.</summary>
+public sealed record CellDifference(string Row, string Field, string? Units, string Submitted, string ReadBack, string Note);
+/// <summary>What does not match in an unverified table. The import log lists every cell.</summary>
+public sealed record TableMismatch(string TableKey, int CellCount, CellDifference[] Cells, string[]? MissingRows = null, string? RowOrder = null);
+/// <summary>Harmless differences in a table, one example per column and reason. The import log lists every cell.</summary>
+public sealed record TableAdjustments(string TableKey, int CellCount, CellDifference[] Examples);
 /// <summary>A table that holds every submitted row plus rows CSI kept or added on its own.</summary>
 public sealed record TableDifference(string TableKey, string[] RowsKeptByCsi, string[] RowsAddedByCsi);
 

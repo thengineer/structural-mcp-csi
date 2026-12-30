@@ -515,6 +515,71 @@ def analysis_and_results(s):
     s.close(session, saveChanges=False)
 
 
+def edit_table(s, session, table, edit):
+    """Export, change the rows with edit(rows), apply, and return the result."""
+    directory, path, rows = s.read_table(session, table, mode="ForEditing")
+    with open(path, encoding="utf-8-sig", newline="") as file:
+        header = next(csv.reader(file))
+    rows = edit(rows) or rows
+    with open(path, "w", encoding="utf-8", newline="") as file:
+        writer = csv.DictWriter(file, fieldnames=header, restval="")
+        writer.writeheader()
+        writer.writerows(rows)
+    return s.call("apply_database", sessionId=session, directory=directory, tableKeys=[table])
+
+
+def ordinary_edits_verify(s):
+    """Edits typed the way people type them verify, although CSI stores and completes them its own way."""
+    session = s.new_template_model("edits")
+    s.call("set_present_units", sessionId=session, units="kip_in_F")
+    etabs = s.product == "ETABS"
+
+    def verified(label, table, edit):
+        result = edit_table(s, session, table, edit)
+        integrity = next(i for i in s.server.tool("list_sessions") if i["sessionId"] == session)["integrity"]
+        # SAP2000 may add its default materials along the way; the submitted rows still have to be right.
+        if result["unverifiedTableKeys"] or integrity != "Modified" or etabs and table not in result["verifiedTableKeys"]:
+            log = pathlib.Path(result["importLogPath"]).read_text(encoding="utf-8", errors="replace")
+            raise CheckFailed(f"{label}: {integrity}, {result.get('mismatches')}, errors {result['errors']}: {log[-1500:]}")
+        return result
+
+    materials = "Material Properties - Basic Mechanical Properties" if etabs else "Material Properties 02 - Basic Mechanical Properties"
+    verified("unedited materials", materials, lambda rows: None)
+    verified("elastic modulus", materials, lambda rows: rows[0].update(E1="5000"))
+    result = verified("unit weight", materials, lambda rows: rows[0].update(UnitWeight="0.0001"))
+    # ETABS derives the mass from the weight; SAP2000 keeps the two apart.
+    listed = [c["field"] for t in result.get("acceptedDifferences") or [] for c in t["examples"]]
+    check(not etabs or "UnitMass" in listed, f"New mass not listed: {result}")
+
+    groups, members = ("Group Definitions", "Group Assignments") if etabs else ("Groups 1 - Definitions", "Groups 2 - Assignments")
+    verified("groups with a name only", groups, lambda rows: rows + [{"GroupName" if "GroupName" in rows[0] else next(iter(rows[0])): g} for g in ("G1", "G2")])
+    if etabs:
+        beams = [row["UniqueName"] for row in s.read_table(session, s.profile["frame_table"], mode="ForEditing")[2]][:2]
+        verified("group members", members, lambda rows: rows + [{"GroupName": g, "ObjectType": "Line", "UniqueName": b} for g in ("G2", "G1") for b in reversed(beams)])
+        loads = "Frame Loads Assignments - Distributed"
+        verified("frame loads", loads, lambda rows: rows + [
+            {"UniqueName": b, "LoadPattern": p, "LoadType": "Force", "Dir": "Gravity", "DistType": "Relative", "RelDistA": "0", "RelDistB": "1",
+             "ForceA": "0.1", "ForceB": "0.1"} for b in reversed(beams) for p in ("Live", "Dead")])
+        verified("one frame load", loads, lambda rows: rows[0].update(ForceA="0.25"))
+        verified("concrete section", "Frame Section Property Definitions - Concrete Rectangular",
+                 lambda rows: rows + [{"Name": "C12x24", "Material": "4000Psi", "t3": "24", "t2": "12", "AMod": "0.70", "I3Mod": "0.350"}])
+        verified("load combination", "Load Combination Definitions", lambda rows: rows + [
+            {"Name": "U2", "Type": "Linear Add", "IsAuto": "No", "LoadName": "Dead", "SF": "1.20"}, {"Name": "U2", "LoadName": "Live", "SF": "1.60"}])
+        verified("auto select list", "Frame Section Property Definitions - Auto Select List", lambda rows: rows + [
+            {"Name": "AS1", "DesignType": "Steel", "FromFile": "No", "StartSect": "Median", "IncludedSec": "W10X100"}, {"Name": "AS1", "IncludedSec": "W12X26"}])
+        verified("steel sections", "Frame Section Property Definitions - Steel I/Wide Flange", lambda rows: None)
+    else:
+        verified("concrete section", "Frame Section Properties 01 - General",
+                 lambda rows: rows + [{"SectionName": "R12x24", "Material": "4000Psi", "Shape": "Rectangular", "t3": "24", "t2": "12"}])
+        # SAP2000 27.1 defect: it keeps its own expected concrete strength and reports no error. That must never verify.
+        result = edit_table(s, session, "Material Properties 03b - Concrete Data", lambda rows: rows[0].update(eFc="5.5"))
+        cells = [c for t in result.get("mismatches") or [] for c in t["cells"]]
+        check([c["field"] for c in cells] == ["eFc"] and "did not take" in cells[0]["note"], f"Ignored strength not flagged: {result}")
+        state = next(i for i in s.server.tool("list_sessions") if i["sessionId"] == session)
+        check(state["integrity"] == "Uncertain", f"Session is {state['integrity']} after a mismatch")
+    s.close(session, saveChanges=False)
+
+
 def append_row(path, values):
     """Add one row to an exported CSV, keeping its header and byte-order mark."""
     with open(path, "rb") as file:
@@ -611,6 +676,7 @@ SCENARIOS = [
     ("failed-point", failed_point_advice_works, {"SAP2000"}),
     ("table-edit", table_edit_round_trip, {"SAP2000", "ETABS"}),
     ("kept-rows", rows_csi_keeps, {"SAP2000", "ETABS"}),
+    ("ordinary-edits", ordinary_edits_verify, {"SAP2000", "ETABS"}),
     ("analysis", analysis_and_results, {"SAP2000", "ETABS"}),
     ("case-selection", run_chosen_cases, {"SAP2000", "ETABS"}),
     ("result-selection", results_by_case_and_combination, {"ETABS"}),

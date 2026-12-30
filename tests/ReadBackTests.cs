@@ -1,0 +1,187 @@
+using Xunit;
+
+namespace CsiMcp.Tests;
+
+public class ReadBackTests
+{
+    // Shaped like "Material Properties - Basic Mechanical Properties"; the values are from ETABS 23.3.2.
+    private static readonly TableField[] Materials = [
+        new("Material", "Material", null, true), new("UnitWeight", "Unit Weight", "kip/in3", true), new("UnitMass", "Unit Mass", "kip-s2/in4", true),
+        new("E1", "E1", "kip/in2", true), new("G12", "G12", "kip/in2", true), new("U12", "U12", "", true)];
+    private static readonly string[] Concrete = ["4000Psi", "8.680555555555556E-05", "2.248332521000001E-07", "3604.9965", "1502.0818750000003", "0.2"];
+
+    private static readonly TableField[] Patterns = [
+        new("Name", "Name", null, true), new("Type", "Type", null, true), new("SelfWtMult", "Self Weight", null, true), new("GUID", "GUID", null, true)];
+    private static readonly string[] Dead = ["Dead", "Dead", "1", "g-dead"], Live = ["Live", "Live", "0", "g-live"], NewLive = ["IT", "Live", "0", ""];
+
+    private static readonly TableField[] Curve = [new("Name", "Name", null, true), new("X", "X", "in", true), new("Y", "Y", "kip", true)];
+    private static readonly TableField[] Springs = [new("Name", "Name", null, true), new("K", "Stiffness", "kip/in", true), new("Note", "Note", null, true)];
+
+    private static TableData Table(TableField[] fields, params string[][] rows) =>
+        new(fields.Select(f => f.FieldKey).ToArray(), rows.Length, rows.SelectMany(row => row).ToArray());
+
+    private static ReadBack.Result Compare(TableField[] fields, string[][] before, string[][] sent, string[][] back, string key = "Any") =>
+        ReadBack.Compare(key, Table(fields, before), Table(fields, sent), Table(fields, back), fields);
+
+    private static string[] With(string[] row, int column, string value) { row = [.. row]; row[column] = value; return row; }
+
+    [Theory]
+    [InlineData("2.5", "2500", "1000 times")]
+    [InlineData("2500", "2.5", "0.001 times")]
+    [InlineData("2.5", "30", "12 times")]
+    [InlineData("2.5", "63.5", "25.4 times")]
+    [InlineData("2.5", "2.51", null)]
+    [InlineData("2.5", "3", null)]
+    [InlineData("2.5", "", null)]
+    [InlineData("0.0000001", "0", null)]
+    [InlineData("2.5", "-2.5", null)]
+    public void AValueNobodyEditedThatComesBackDifferentIsAMismatch(string sent, string back, string? factor)
+    {
+        // An old ETABS release converted units one way only, also in cells the edit did not touch.
+        string[] spring = ["S1", sent, ""], other = ["S2", "7", ""];
+        var check = Compare(Springs, [spring, other], [spring, With(other, 1, "8")], [With(spring, 1, back), With(other, 1, "8")]);
+        Assert.False(check.SubmittedRowsPresent);
+        var cell = Assert.Single(check.Mismatches);
+        Assert.Equal(("S1", "K", "kip/in", sent, back), (cell.Row, cell.Field, cell.Units, cell.Submitted, cell.ReadBack));
+        Assert.StartsWith(ReadBack.Untouched, cell.Note);
+        if (factor is null) Assert.DoesNotContain("unit conversion", cell.Note);
+        else Assert.Contains(factor, cell.Note);
+    }
+
+    [Fact]
+    public void AnEditCsiIgnoredIsAMismatch()
+    {
+        // SAP2000 27.1 keeps its own expected concrete strength and reports no error.
+        TableField[] fields = [new("Material", "Material", null, true), new("eFc", "eFc", "Kip/in2", true)];
+        var check = Compare(fields, [["C", "4.35"]], [["C", "5.5"]], [["C", "4.35"]]);
+        Assert.Equal(ReadBack.NotTaken, Assert.Single(check.Mismatches).Note);
+        // An emptied cell that kept its value was not taken either.
+        Assert.Equal(ReadBack.NotTaken, Assert.Single(Compare(fields, [["C", "4.35"]], [["C", ""]], [["C", "4.35"]]).Mismatches).Note);
+    }
+
+    [Theory]
+    [InlineData("12", "12.000000000000002")]
+    [InlineData("0.0000868", "8.68E-05")]
+    [InlineData("2.00", "2")]
+    public void TheSameNumberWrittenDifferentlyIsNoDifference(string sent, string back)
+    {
+        var check = Compare(Springs, [["S1", "1", ""]], [["S1", sent, ""]], [["S1", back, ""]]);
+        Assert.True(check.Verified);
+        Assert.Empty(check.Accepted);
+    }
+
+    [Fact]
+    public void LabelsThatLookLikeNumbersMustMatchExactly()
+    {
+        TableField[] fields = [new("Name", "Name", null, true), new("Story", "Story", null, true), new("SF", "SF", null, true), new("GUID", "GUID", null, true)];
+        string[] row = ["001", "1.10", "1.20", "g"];
+        Assert.True(Compare(fields, [row], [row], [With(row, 2, "1.2")]).Verified);
+        Assert.False(Compare(fields, [row], [row], [With(row, 0, "1")]).SubmittedRowsPresent);
+        Assert.False(Compare(fields, [row], [row], [With(row, 1, "1.1")]).SubmittedRowsPresent);
+        Assert.False(Compare(fields, [With(row, 2, "1")], [With(row, 2, "1")], [With(row, 2, "1000")]).SubmittedRowsPresent);
+    }
+
+    [Fact]
+    public void AMassThatAgreesToSixDigitsIsAcceptedAndListed()
+    {
+        var check = Compare(Materials, [Concrete], [Concrete], [With(Concrete, 2, "2.2483325767166326E-07")]);
+        Assert.True(check.Verified);
+        Assert.Equal(("UnitMass", ReadBack.SameSixDigits), (check.Accepted.Single().Field, check.Accepted.Single().Note));
+        Assert.False(Compare(Materials, [Concrete], [Concrete], [With(Concrete, 2, "2.24834E-07")]).SubmittedRowsPresent);
+    }
+
+    [Fact]
+    public void ValuesCsiRecalculatesAreCheckedByCalculation()
+    {
+        var stiffer = With(Concrete, 3, "5000");
+        var check = Compare(Materials, [Concrete], [stiffer], [With(stiffer, 4, "2083.3333333333335")]);
+        Assert.True(check.Verified);
+        Assert.Equal(ReadBack.Recalculated, check.Accepted.Single().Note);
+        Assert.False(Compare(Materials, [Concrete], [stiffer], [With(stiffer, 4, "2083333.3333333335")]).SubmittedRowsPresent);
+        var heavier = With(Concrete, 1, "0.0001");
+        Assert.True(Compare(Materials, [Concrete], [heavier], [With(heavier, 2, "2.5900791282449487E-07")]).Verified);
+        Assert.False(Compare(Materials, [Concrete], [heavier], [With(heavier, 2, "2.5900791282449487E-04")]).SubmittedRowsPresent);
+        // Without an edit in the row there is nothing to recalculate, and an edited value has to arrive.
+        Assert.False(Compare(Materials, [With(Concrete, 4, "1400")], [With(Concrete, 4, "1400")], [Concrete]).SubmittedRowsPresent);
+        Assert.False(Compare(Materials, [Concrete], [With(stiffer, 4, "1400")], [With(stiffer, 4, "2083.3333333333335")]).SubmittedRowsPresent);
+    }
+
+    [Fact]
+    public void AddedRowsMatchTheRowCsiCreatedInAnyOrderWithTheirEmptyCellsFilledIn()
+    {
+        var check = Compare(Patterns, [Dead], [Dead, NewLive], [With(NewLive, 3, "g-new"), Dead]);
+        Assert.True(check.Verified);
+        Assert.Equal(ReadBack.FilledIn, check.Accepted.Single().Note);
+        Assert.False(Compare(Patterns, [Dead], [Dead, NewLive], [Dead, ["IT", "Dead", "0", "g-new"]]).SubmittedRowsPresent);
+        // An existing row cannot stand in for the added one.
+        Assert.Equal(["IT"], Compare(Patterns, [Dead], [Dead, NewLive], [Dead, With(Dead, 3, "g-copy")]).MissingRows);
+        // A value that appears in a row nobody edited was not asked for.
+        Assert.False(Compare(Springs, [["S1", "", ""]], [["S1", "", ""]], [["S1", "3", ""]]).SubmittedRowsPresent);
+    }
+
+    [Fact]
+    public void LoadsOnOneFrameArePairedByTheirContent()
+    {
+        // UniqueName repeats and GUID is still empty, so neither identifies the added rows.
+        TableField[] fields = [new("UniqueName", "UniqueName", null, true), new("LoadPattern", "LoadPattern", null, true),
+            new("ForceA", "ForceA", "kip/in", true), new("GUID", "GUID", null, true)];
+        string[][] sent = [["20", "Live", "0.1", ""], ["20", "Dead", "0.2", ""], ["19", "Live", "0.1", ""]];
+        string[][] back = [["19", "Live", "0.10000000000000002", "a"], ["20", "Dead", "0.2", "b"], ["20", "Live", "0.10000000000000002", "c"]];
+        Assert.True(Compare(fields, [], sent, back).Verified);
+        back[2][2] = "100";
+        var cell = Assert.Single(Compare(fields, [], sent, back).Mismatches);
+        Assert.Contains("1000 times", cell.Note);
+    }
+
+    [Fact]
+    public void ANewColorOrInternalIdIsAcceptedOnlyIfTheEditDidNotSetIt()
+    {
+        // ETABS 23 gave 117 sections of a template a new color and GUID on an unedited import.
+        TableField[] fields = [new("Name", "Name", null, true), new("t3", "Depth", "in", true), new("Color", "Color", null, true), new("GUID", "GUID", null, true)];
+        string[] section = ["W10X100", "11.1", "Magenta", "g-1"], back = ["W10X100", "11.1", "Blue", "g-2"];
+        var check = Compare(fields, [section], [section], [back]);
+        Assert.True(check.Verified);
+        Assert.Equal(2, check.Accepted.Length);
+        Assert.False(Compare(fields, [section], [With(section, 2, "Red")], [back]).SubmittedRowsPresent);
+        Assert.False(Compare(fields, [section], [section], [With(back, 1, "11100")]).SubmittedRowsPresent);
+    }
+
+    [Fact]
+    public void RowOrderCountsWhereItCanCarryMeaning()
+    {
+        string[] first = ["F1", "0", "0"], second = ["F1", "1", "5"];
+        var check = Compare(Curve, [first, second], [first, second], [second, first]);
+        Assert.True(check.OrderDiffers);
+        Assert.False(check.SubmittedRowsPresent);
+        TableField[] members = [new("GroupName", "Group", null, true), new("ObjectType", "Type", null, true), new("ObjectLabel", "Label", null, true)];
+        Assert.True(Compare(members, [], [["G2", "Frame", "2"], ["G1", "Frame", "1"]], [["G1", "Frame", "1"], ["G2", "Frame", "2"]], "Groups 2 - Assignments").Verified);
+        Assert.Equal(["G2"], Compare(members, [], [["G2", "Frame", "2"], ["G1", "Frame", "1"]], [["G1", "Frame", "1"]], "Groups 2 - Assignments").MissingRows);
+    }
+
+    [Fact]
+    public void LargeTablesAreComparedQuickly()
+    {
+        TableField[] members = [new("GroupName", "Group", null, true), new("ObjectType", "Type", null, true), new("ObjectLabel", "Label", null, true)];
+        string[][] rows = Enumerable.Range(0, 50_000).Select(i => new[] { "G1", "Frame", $"{i}" }).ToArray();
+        string[][] points = Enumerable.Range(1, 50_000).Select(i => new[] { "F1", $"{i}", "2.5" }).ToArray();
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        Assert.True(Compare(members, [], rows, [.. rows.Reverse()], "Group Assignments").Verified);
+        Assert.Equal(50_000, Compare(Curve, points, points, [.. points.Select(p => With(p, 2, "2500"))]).Mismatches.Length);
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(30), $"{clock.Elapsed}");
+    }
+
+    [Fact]
+    public void OtherRowsAreKeptOnlyWhenUnchangedFromBeforeTheApply()
+    {
+        // SAP2000 keeps a material that is in use and also adds default materials of its own.
+        string[] steel = ["Q355", "Steel", "1", "g-q355"], tendon = ["Tendon", "Tendon", "1", "g-new"], copy = ["Q355-1", "Steel", "1", "g-copy"];
+        var check = Compare(Patterns, [Dead, steel], [Dead], [Dead, tendon, steel, copy]);
+        Assert.True(check.SubmittedRowsPresent);
+        Assert.False(check.Verified);
+        Assert.Equal(["Q355"], check.KeptRows);
+        Assert.Equal(["Tendon", "Q355-1"], check.AddedRows);
+        Assert.False(Compare(Patterns, [Dead, steel], [Dead], [Dead, With(steel, 2, "2")]).SubmittedRowsPresent);
+        Assert.False(Compare(Patterns, [Dead, steel], [Dead], [With(Dead, 2, "2"), steel]).SubmittedRowsPresent);
+        Assert.Equal(["Live"], Compare(Patterns, [Dead, Live], [Dead, Live], [Dead]).MissingRows);
+    }
+}
