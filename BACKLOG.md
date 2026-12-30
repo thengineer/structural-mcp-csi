@@ -31,6 +31,8 @@ A successful import can leave the session uncertain, which blocks further edits,
 - **ETABS, server 0.4.0:** Group Assignments, reported as differing only in row order. Rows are matched in any order only if the table has a GUID or UniqueName column, because order can carry meaning in other tables.
 - **Server 0.2.0:** frame loads, auto-select lists and section definitions.
 
+Observed in usage data for 0.6.0 (up to 2026-12-29, runs without a tag): in 4 of the 13 runs that applied tables, the apply succeeded and the next call was refused with `needs_recovery`.
+
 **Acceptance check.** Each reported case is reproduced and verifies after the expected normalization. A deliberately changed engineering value in the same tables still reports a mismatch, and the result names the row, the field, and the submitted and read-back values.
 
 **Feedback #5** · `e46cd522-0d54-4aae-b380-b187f85aeb36` · **Requests** `7bf309d9-3c99-458f-98b8-f725b92b9e32`, `ba4f0a2f-de70-469b-bc65-612a89901f97`
@@ -93,6 +95,12 @@ The server refused 37 launches in versions 0.4.0 to 0.6.0 because three CSI prog
 
 **Acceptance check.** On SAP2000 22, with a model open, table names and fields can be found from the model itself. Without one, the error says that this release has no catalog and that a model has to be open.
 
+### CSI-030 · Reading tables fails on SAP2000 22
+
+Observed in usage data for 0.6.0: in one run, all three table reads that reached SAP2000 22 failed with a `NullReferenceException` at the call to `DatabaseTables.GetAllTables` in `Tables/CsiTableExchange.cs`. Not reproduced yet. Deduced only: this release may not offer the interface the server uses. CSI-020 is about finding table names there and may have the same cause.
+
+**Acceptance check.** On SAP2000 22, `read_database` exports a table of an open model. If the release cannot do it, the error says so and names the oldest release that can.
+
 ### CSI-021 · Save a model without closing it
 
 `apply_database` does not save to disk. To keep a checkpoint during a long edit, the user has to close and reopen the model, which restarts the program.
@@ -152,6 +160,17 @@ Options to compare:
 - **Azure Artifact Signing**, paid. Price and eligibility of individual developers not confirmed.
 
 **Acceptance check.** `Get-AuthenticodeSignature` reports `Valid` for the program in the published zip and `.mcpb`, and Claude Desktop installs the `.mcpb` with `isDesktopExtensionSignatureRequired` set to `true`. Then remove the "isn't code-signed" notes from the README.
+
+### CSI-029 · List the plugin in Anthropic's directory
+
+More engineers would find the server. Plugins are submitted at `claude.ai/directory/manage`, which needs a paid Claude plan. As of 2026-12-29, [its checklist](https://claude.com/docs/plugins/pre-submission-checklist.md) stands in the way:
+- It blocks a plugin that downloads an `.mcpb` from a URL, as this one does. The program (about 70 MB) cannot be included either: the limit is 5 MB per file.
+- It holds names that match a known brand for a reviewer, which may apply to ETABS and SAP2000.
+- Usage data must be disclosed. No clear rule was found on having it on by default.
+
+Possible route: the plugin contains only the skill and starts the server that `scripts/install.ps1` installed. Users then install two things, and a reviewer still has to accept it. Wait until automatic updates have proven themselves.
+
+**Acceptance check.** The plugin is listed, and installing it from the directory in Claude Code gives a working `list_installations`.
 
 ### CSI-003 · Search and read installed product and API help
 
