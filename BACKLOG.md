@@ -1,56 +1,113 @@
 # structural-mcp-csi product backlog
 
-Keep each item's ID when its priority changes. Feedback numbers refer to the original triage list. The UUIDs below identify the corresponding records in the local feedback log.
+Keep each item's ID when its priority changes. Feedback numbers refer to the original triage list. Feedback UUIDs identify records in the local feedback log; request UUIDs are the `request_id` of a request sent through the server. Delete finished items; git keeps their history.
 
 ## Now
 
-### CSI-001 · Verify database access after adding geometry
+### CSI-016 · Run flags are not restored after an analysis
 
-An ETABS user had to save and reopen a model before `read_database` could see a newly added beam. The save after `add_geometry` is implemented. Live verification is pending.
+When `run_analysis` is given `cases`, it changes the model's run flags and puts them back afterwards. On 2026-12-24, on ETABS 23.3.2 with server 0.6.0, an analysis finished but the session then needed recovery with CSI return code 1. That fits only a failed flag restoration, so exports were blocked. `refresh_analysis` then said that no analysis had been run, because `MarkUncertain` discards the record of the run. Telemetry does not contain the recovery reason, so this is deduced and not yet reproduced.
 
-**Acceptance check.** In a disposable ETABS model, add a beam with `add_geometry`, immediately export the frame connectivity table with `read_database` in the same session, and find the beam by its returned name and endpoints. Record the ETABS build and whether the export succeeded on the first attempt.
+**Acceptance check.** Reproduce it on ETABS 23, also with cases ETABS creates itself (such as `~LLRF`), and find out why the flag is refused. If the cause is how the server calls CSI, fix that. Otherwise the message names the flags that differ, and `refresh_analysis` still returns the result of the run. This does not need the rewrite in CSI-015.
 
-**Feedback #13** · `93b9914e-da60-4425-a8ff-1a376115b8ad`
+### CSI-017 · CSI programs that fail to start
 
-### CSI-002 · Verify the latest API changes in live CSI products
+Telemetry shows 44 `start_failed` errors in versions 0.4.0 to 0.6.0. The 6 in 0.6.0 were on ETABS 23 and 24 and SAP2000 27, all with CSI return code -1. One user saw it when opening a model right after closing another: an ETABS process was left behind, and an immediate retry failed too. A license that is not released yet is a possible cause, not a confirmed one.
 
-Engineers need to know which product builds have exercised model switching, story definitions, design assignments, and analysis diagnostics. These features have automated tests. Live verification is pending.
+**Acceptance check.** Close and open models repeatedly on ETABS and SAP2000, and record when the start fails and what the local log shows. The error then names the cause and what to do, and a failed start leaves no process of ours behind.
 
-**Acceptance check.** Record the product, build, expected result, and observed pass/fail for each applicable operation on disposable models. Verify that switching retains the application process, ETABS reads back the requested story heights and frame design settings, and analysis diagnostics agree with the current solver log and case statuses. Link each failure to steps that reproduce it.
+**Request** `da8b7343-6a99-4330-84a6-9e65ae8ddee7`
+
+### CSI-018 · Move to .NET 10
+
+Microsoft ended support for .NET 8 on 2026-11-10. Releases bundle that runtime, so users no longer get security fixes for it. .NET 10 is supported until 2028-11-14.
+
+**Acceptance check.** The server targets `net10.0-windows`. Unit tests, smoke test and integration tests on ETABS and SAP2000 pass against the self-contained package. CI, the release workflow and the build instructions use the .NET 10 SDK.
+
+### CSI-006 · Verify imports when CSI normalizes values
+
+A successful import can leave the session uncertain, which blocks further edits, when CSI generates a GUID, fills a default, rounds a number or returns rows in another order. Reported cases:
+- **ETABS 23.3.2, server 0.6.0:** Material Properties - Basic Mechanical Properties, 6 rows submitted and 6 read back. A display export showed the requested values. The message did not say which fields differed.
+- **ETABS, server 0.4.0:** Group Assignments, reported as differing only in row order. Rows are matched in any order only if the table has a GUID or UniqueName column, because order can carry meaning in other tables.
+- **Server 0.2.0:** frame loads, auto-select lists and section definitions.
+
+**Acceptance check.** Each reported case is reproduced and verifies after the expected normalization. A deliberately changed engineering value in the same tables still reports a mismatch, and the result names the row, the field, and the submitted and read-back values.
+
+**Feedback #5** · `e46cd522-0d54-4aae-b380-b187f85aeb36` · **Requests** `7bf309d9-3c99-458f-98b8-f725b92b9e32`, `ba4f0a2f-de70-469b-bc65-612a89901f97`
+
+### CSI-002 · Verify design tools in live CSI products
+
+`run_design`, `set_frame_design_procedure` and `set_steel_design_overwrites` have automated tests but no live test. Model switching, story definitions and analysis diagnostics are covered by the integration tests.
+
+**Acceptance check.** The integration tests set a design procedure and steel overwrites on a disposable ETABS model, read them back, and run a steel design on ETABS and SAP2000. Link each failure to steps that reproduce it.
 
 | Feedback | Local request UUID |
 | --- | --- |
-| #6 · ETABS stories | `f05a51bc-442f-4ac5-ac59-4708c1dc0131` |
 | #10 · Steel design overwrites | `88281657-155c-480e-a9f2-1ba308be2d6e` |
 | #11 · Frame design procedure | `c7712934-e478-4729-bdc3-5f0aeddb742e` |
-| #12 · Model switching | `abf78ac4-08ed-4adf-8d42-eddeba076ce1` |
-| #14 · Analysis diagnostics | `7c615e8e-44e3-4ad7-b397-493f6e03d7aa` |
-
-### CSI-013 · Work around SAP2000 27.1.0 object creation results
-
-SAP2000 27.1.0 creates objects but reports failure. Probed directly on 2026-12-01 with SAP2000's own API 2.15:
-- `PointObj.AddCartesian` creates the point at the requested coordinates, ignores `UserName`, returns no name, and returns 1.
-- `FrameObj.AddByPoint` also returns 1 with no name. That probe used section "Default", which may not exist, so retest it with a real section.
-
-So `add_geometry` fails on SAP2000 27 with "Add point 1 failed (CSI return code 1)" and marks the session uncertain, although the points exist. The same release returns -100 from `GetPresentUnits_2` and `GetDatabaseUnits_2`; reads of present units now fall back to `GetPresentUnits`. ETABS 23.3.2 is not affected. A later SAP2000 27 patch may fix this; check before building a workaround.
-
-Narrowed down on 2026-12-23 (27.1.0): it happens in models from 2D templates (`frame2D`, `beam`) whose window has never been shown, also after saving and reopening hidden. It does not happen in `frame3D` models, or when the 2D model is created or opened with `visible: true`. `add_geometry` now says so in its error; it does not work around it.
-
-**Acceptance check.** Either a SAP2000 27 update fixes it, or `add_geometry` identifies each created object by comparing name lists before and after the call, verifies its coordinates or connectivity, and applies the requested name with `ChangeName`. Then the integration test's geometry-tables scenario passes on SAP2000 27.
-
-### CSI-010 · Suppress the dialog shown by ETABS template creation
-
-On 2026-12-01, during an integration test run on ETABS 23.3.2, `new_model_from_template` showed a dialog. The call waited until the user clicked through it by hand, and later calls in the run then failed: a start failure (-1), an open failure (1), and an ETABS process left running. An agent's call would hang the same way. The dialog's title, text and frequency were not recorded.
-
-**Acceptance check.** Record the dialog's title and text. Then the integration test's geometry-tables and analysis scenarios on ETABS (both use the `steelDeck` template) complete with nobody at the keyboard, and no ETABS process remains afterwards.
-
-### CSI-011 · Investigate NullReferenceException in CSI's NewBlank
-
-On the first ETABS 23 launch of an integration test run, `new_blank_model` failed with a NullReferenceException thrown inside CSI's `cFile.NewBlank()`. A later `new_blank_model` in the same run passed. It may be a side effect of CSI-010 or of starting ETABS shortly after closing another instance.
-
-**Acceptance check.** After CSI-010 is fixed, run the full ETABS integration suite three times in a row. Either the failure no longer occurs, or it is reproduced and handled with a retry or a clear error.
 
 ## Next
+
+### CSI-015 · Replace `refresh_analysis` with `check_analysis_status`
+
+`refresh_analysis` sounds like it updates or reruns the analysis. It only rechecks the server's own record of the last `run_analysis` in the session. Without that record it fails with `no_results`: for models analyzed earlier or by hand, after `run_design` or an edit, and in the case described in CSI-016. During a run it waits until the analysis ends, so it can time out like `run_analysis` did.
+
+Decided on 2026-12-29:
+- Rename the tool, and report the analysis status no matter who ran the analysis or when.
+- CSI is the source of truth. Remove the server's own record of runs (`_lastAnalysis`).
+- While an analysis is running, answer right away, with per-case progress parsed from the solver log.
+
+**This requires rewriting the threading code for analysis runs.** All CSI calls share one STA thread, and `StaDispatcher` holds its gate for the whole call. `RunAnalysis` therefore blocks every other call, for all sessions, until the solver finishes. A status check has to be answered outside that queue, without making a second CSI call while one is active.
+
+The same queue causes two reported problems. An analysis that outlasts the client's timeout loses its result. And when a second ETABS stalled during startup for 9 minutes, `list_sessions` for the running session stayed pending as well.
+
+The solver log is usable for progress: each stage has a timestamped heading with `CASE:` lines below it, and modal cases log `Found mode 41 of 60`. Linear static cases are solved as one block. Check first, on ETABS and SAP2000:
+- Is the log readable and up to date during a run, or only written at the end?
+- Does one run write several `BEGIN ANALYSIS` passes? One ETABS log has two, 6 seconds apart. `AnalysisLog.Parse` keeps diagnostics from the last pass only, so earlier warnings may be lost today.
+
+Also decide when a check may clear an `Uncertain` session, since the current rule depends on the record. Run flags that could not be restored must keep it `Uncertain`.
+
+**Acceptance check.** On ETABS and SAP2000, call `check_analysis_status` during a run: it answers within a few seconds with the progress of each case. Save, close and reopen the analyzed model: it reports the same case statuses as the program, without a new run. After `run_design` it still answers. `refresh_analysis` no longer appears in the tool list or the docs.
+
+**Request** `c1814b05-6202-4e11-b090-b191ee0b19c0`
+
+### CSI-005 · Expose accepted values for database fields
+
+An import can reject an otherwise plausible value such as `Frame` in ETABS Group Assignments. Another user was blocked because `DesignType` must be `Steel Frame`, not `Steel`.
+
+**Acceptance check.** For these tables and product releases, show the accepted tokens and identify the first invalid field and value before submitting the rows to CSI.
+
+**Feedback #4** · `84892287-373e-422b-8e9b-7aa9472396b3` · **Request** `ba4f0a2f-de70-469b-bc65-612a89901f97`
+
+### CSI-019 · Instance limit counts the user's own CSI windows
+
+The server refused 37 launches in versions 0.4.0 to 0.6.0 because three CSI programs were already running. The count includes windows the user opened and processes left over from failed starts.
+
+**Decide first.** Whether to count only programs the server started. Windows the user opened can still occupy a license.
+
+**Acceptance check.** With three CSI windows opened by hand, the server either opens a model or says which processes count and what the user can do.
+
+### CSI-020 · Search table names on older CSI releases
+
+`search_table_names` reads `Table and Field Keys.xml` from the CSI installation. SAP2000 22 does not include that file, and SAP2000 21 gives the same `file_not_found` error, so the agent cannot find table names there.
+
+**Acceptance check.** On SAP2000 22, with a model open, table names and fields can be found from the model itself. Without one, the error says that this release has no catalog and that a model has to be open.
+
+### CSI-021 · Save a model without closing it
+
+`apply_database` does not save to disk. To keep a checkpoint during a long edit, the user has to close and reopen the model, which restarts the program.
+
+**Acceptance check.** A tool saves the active ReadWrite model and keeps the session. It refuses read-only and uncertain sessions. After a later close without saving, the reopened model contains the checkpoint.
+
+**Request** `d584358e-67d7-4ae8-8a02-4cbe5e9c8c74`
+
+### CSI-022 · Report points and supports lost in a connectivity edit
+
+A user reported that ETABS silently deletes points that no element uses any more after a connectivity table edit, together with their springs and restraints.
+
+**Acceptance check.** Reproduce it on ETABS. `apply_database` then names the points with springs or restraints that disappeared, and `csi://knowledge/table-import-notes` explains how to avoid it. The server does not put them back.
+
+**Request** `b3e3d049-cf1a-4443-9916-b1cb47fd53b5`
 
 ### CSI-007 · Enhanced telemetry
 
@@ -98,20 +155,54 @@ An engineer needs to trace a code-specific design answer to the manual page that
 
 **Acceptance check.** Search for an AISC 360-22 steel design topic, retrieve the relevant passage, and open the cited page in the original PDF. The result identifies the manual, design code, and page.
 
+### CSI-023 · Steel overwrites for AISC 360-16 and large models
+
+`set_steel_design_overwrites` supports only AISC 360-22, and returns every frame, which is too much on models with hundreds of them. A user reported that importing the overwrites table on server 0.2.0 reported success but changed nothing.
+
+**Acceptance check.** Overwrites are set and read back in a model using AISC 360-16. For 500 frames, the result is a short summary that names only the frames that failed.
+
+**Requests** `bd38627d-9f3b-4c74-9485-4c6df819275b`, `07e39905-79fb-4716-9226-bda35abf6af9`
+
+### CSI-024 · Design shear walls and concrete shells
+
+An ETABS 23 user could not design walls to Eurocode 2. `run_design` has no shear wall family. Concrete shell design needs a design request, and no tool or table to create one was found. Importing the pier overwrites table was skipped with "No wall sections have been defined", although wall properties and pier sections existed.
+
+**Acceptance check.** Establish which of these steps the ETABS API supports. Then design one wall in a disposable model and read its results, or document what has to be done in ETABS.
+
+### CSI-025 · Delete objects
+
+Removing frames or whole stories means rewriting connectivity tables without those rows.
+
+**Acceptance check.** Delete frames by name, story or group. The result lists what was deleted, and what CSI refused to delete and why.
+
+**Request** `ebfd800d-dff7-4d46-8de3-572bb40974d4`
+
+### CSI-026 · Split frames and copy concrete sections
+
+Splitting a column while keeping its springs, local axes, groups and hinges, or copying a concrete section with its reinforcement, takes fragile edits across several tables.
+
+**Acceptance check.** Split a column at a given elevation and read back the assignments of both parts. Copy a concrete section and read back identical reinforcement.
+
+**Request** `3c0aec85-9575-4f6e-9baa-f827c49ba9f8`
+
+### CSI-027 · Table recipes for common tasks
+
+Agents search the whole catalog to find out which tables a task needs, such as sections, load patterns, mass source, combinations and design preferences for a steel building.
+
+**Acceptance check.** A built-in guide lists the tables for a steel building in the order they must be filled. An agent builds such a model from it without searching the catalog.
+
+**Requests** `5db84a45-d893-4640-8e73-bc510239df97`, `7b655fbe-77c8-4913-a25a-0366cfaafe89`
+
 ## Deferred
 
-### CSI-005 · Expose accepted values for database fields
+### CSI-013 · SAP2000 27.1.0 reports failure for objects it creates
 
-An import can reject an otherwise plausible value such as `Frame` in ETABS Group Assignments.
+SAP2000 27.1.0 creates objects but reports failure. Probed directly on 2026-12-01 with SAP2000's own API 2.15:
+- `PointObj.AddCartesian` creates the point at the requested coordinates, ignores `UserName`, returns no name, and returns 1.
+- `FrameObj.AddByPoint` also returns 1 with no name. That probe used section "Default", which may not exist, so retest it with a real section.
 
-**Revisit when** another import is blocked by an unknown field value. **Acceptance check.** For that table and product release, show the accepted tokens and identify the first invalid field and value before submitting the rows to CSI.
+So `add_geometry` fails on SAP2000 27 with "Add point 1 failed (CSI return code 1)" and marks the session uncertain, although the points exist. The same release returns -100 from `GetPresentUnits_2` and `GetDatabaseUnits_2`; reads of present units now fall back to `GetPresentUnits`. ETABS 23.3.2 is not affected. This is a CSI defect, so the server reports it and does not work around it (see `CLAUDE.md`).
 
-**Feedback #4** · `84892287-373e-422b-8e9b-7aa9472396b3`
+Narrowed down on 2026-12-23 (27.1.0): it happens in models from 2D templates (`frame2D`, `beam`) whose window has never been shown, also after saving and reopening hidden. It does not happen in `frame3D` models, or when the 2D model is created or opened with `visible: true`. `add_geometry` now says so in its error; it does not work around it.
 
-### CSI-006 · Verify imports when CSI normalizes values
-
-A successful import can leave the session marked uncertain when CSI generates a GUID, fills a default, or rounds a displayed number.
-
-**Revisit when** a reproducible table export and read-back demonstrate a false mismatch. **Acceptance check.** The example verifies after the expected normalization, and a deliberately changed engineering value in the same fixture still reports a mismatch.
-
-**Feedback #5** · `e46cd522-0d54-4aae-b380-b187f85aeb36`
+**Revisit when** CSI releases a SAP2000 27 update. **Acceptance check.** `add_geometry` adds a point to a hidden 2D model on the updated release. Then remove the advice from the error message, and the integration test's failed-point scenario.
