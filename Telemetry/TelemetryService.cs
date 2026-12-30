@@ -24,6 +24,7 @@ public sealed class TelemetryService : IHostedService, IDisposable
     });
     private Task? _worker;
     private int _disposed;
+    private int _reportingPeriods;
     private static readonly Action<ILogger, Exception?> Notice = LoggerMessage.Define(LogLevel.Information, new EventId(1, "TelemetryEnabled"),
         "structural-mcp-csi product telemetry is enabled. See PRIVACY.md; set STRUCTURAL_MCP_CSI_TELEMETRY_ENABLED=false to opt out.");
     private static readonly Action<ILogger, string, Exception?> SendFailed = LoggerMessage.Define<string>(LogLevel.Warning, new EventId(2, "TelemetrySendFailed"),
@@ -158,10 +159,16 @@ public sealed class TelemetryService : IHostedService, IDisposable
     }
 
     // One after the other: the weekly ping reports the start month that the monthly one has just stored.
+    // Tools that run at the same time must not overtake it, so only one of them reports.
     private async Task ReportPeriodsAsync(CancellationToken cancellationToken)
     {
-        foreach (var ping in new[] { _cohort, _weekly })
-            if (ping is not null) await ping.TryReportAsync((e, token) => _client.SendAsync([e], token), cancellationToken, tagged: _options.Tag is not null);
+        if (Interlocked.Exchange(ref _reportingPeriods, 1) != 0) return;
+        try
+        {
+            foreach (var ping in new[] { _cohort, _weekly })
+                if (ping is not null) await ping.TryReportAsync((e, token) => _client.SendAsync([e], token), cancellationToken, tagged: _options.Tag is not null);
+        }
+        finally { Volatile.Write(ref _reportingPeriods, 0); }
     }
 
     private static readonly System.Collections.Frozen.FrozenSet<string> UpdateSteps =

@@ -406,6 +406,33 @@ public sealed class AutoUpdatesTests : IDisposable
     }
 
     [Fact]
+    public async Task ToolsRunningTogetherReportTheRightStartMonth()
+    {
+        Directory.CreateDirectory(_folder);
+        for (int i = 0; i < 40; i++)
+        {
+            File.WriteAllText(MonthlyMarker, "2026-11\n2026-07"); // a new month and week, so both pings are due
+            File.Delete(Path.Combine(_folder, "weekly-ping"));
+            using var internet = new Internet();
+            await Check(new(InstallKind.Other), "0.6.0", internet, toolRuns: 5, updates: false);
+            Assert.Equal("2026-07", Assert.Single(internet.Named("weekly_ping")).GetProperty("cohort").GetString());
+        }
+    }
+
+    [Fact]
+    public async Task WeeklyPingWaitsWhileAnotherServerHoldsTheStartMonth()
+    {
+        Directory.CreateDirectory(_folder);
+        File.WriteAllText(MonthlyMarker, "2027-01\n2026-07");
+        using var internet = new Internet();
+        using (new FileStream(MonthlyMarker, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            await Check(new(InstallKind.Other), "0.6.0", internet, toolRuns: 1, updates: false);
+        Assert.Empty(internet.Named("weekly_ping"));
+        await Check(new(InstallKind.Other), "0.6.0", internet, toolRuns: 1, updates: false);
+        Assert.Equal("2026-07", Assert.Single(internet.Named("weekly_ping")).GetProperty("cohort").GetString());
+    }
+
+    [Fact]
     public async Task TheNoticeFollowsTheResultOfTheFirstSuccessfulTool()
     {
         State.Change(data => data with { Available = "0.7.0" });

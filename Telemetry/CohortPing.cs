@@ -96,9 +96,11 @@ internal sealed class CohortPing
                 stored = (await reader.ReadToEndAsync(cancellationToken)).Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
             bool weekly = _monthlyMarker is not null;
             string month = Month(now);
+            string known = weekly ? CohortOf(_monthlyMarker!) : "none";
+            if (known == "unknown") return; // another server is writing it; the next tool run tries again
             string? reported = stored.Length > 0 && (weekly || IsMonth(stored[0])) ? stored[0] : null;
             // Markers written before cohorts existed hold only a month: the closest known start.
-            string cohort = weekly ? CohortOf(_monthlyMarker!) is var known && IsMonth(known) ? known : month
+            string cohort = weekly ? IsMonth(known) ? known : month
                 : stored.Length > 1 && IsMonth(stored[1]) ? stored[1] : reported ?? month;
             if (reported != period)
             {
