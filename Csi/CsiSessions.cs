@@ -149,7 +149,7 @@ public sealed class CsiSessions : IDisposable
             CsiSession.Check(application.ApplicationStart(units, visible, ""), $"Start {installation.Id}"));
 
     private Guid Launch(Installation installation, string path, OpenMode mode, bool visible, Action<cOAPI, LaunchTrace> loadModel, bool justSaved = false) =>
-        InstanceLimit.Launch(() =>
+        InstanceLimit.Launch(installation, () =>
         {
             using var launch = new LaunchTrace($"{ToolCall.Current?.Tool} {installation.Id} {installation.ExecutableVersion} '{path}' " +
                 $"{mode}, {(visible ? "visible" : "hidden")}, running CSI programs: {InstanceLimit.Running()}");
@@ -195,7 +195,7 @@ public sealed class CsiSessions : IDisposable
             }, "Could not close failed session");
             if (failure is OperationCanceledException) throw;
             var remaining = ProductPids(installation.Product).Except(priorPids).ToArray();
-            string recovery = remaining.Length == 0 ? "" : $" Possible residual {installation.Product} processes: {string.Join(", ", remaining)}. Inspect and close only the failed instance; running processes still count toward the instance limit.";
+            string recovery = remaining.Length == 0 ? "" : $" Possible residual {installation.Product} processes: {string.Join(", ", remaining)}. Inspect and close only the failed instance; running processes still count toward the limit of programs per product version.";
             string code = ToolErrors.Code(failure), reason = ToolErrors.Text(failure);
             if (exited)
             {

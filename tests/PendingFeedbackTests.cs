@@ -76,6 +76,34 @@ public class PendingFeedbackTests
     [InlineData("invalid")]
     public void InvalidInstanceCapIsRejected(string setting) => Assert.Throws<McpException>(() => InstanceLimit.Maximum(setting));
 
+    [Theory]
+    [InlineData("3", "6", 6)]
+    [InlineData("20", null, 20)]
+    [InlineData("20", " ", 20)]
+    [InlineData(null, null, 3)]
+    public void UserSettingForInstanceCapWinsOverTheInheritedOne(string? process, string? user, int expected) =>
+        Assert.Equal(expected, InstanceLimit.Maximum(process, user));
+
+    [Fact]
+    public void OnlyProgramsOfTheSameProductVersionCountTowardTheCap()
+    {
+        InstanceLimit.RunningProgram[] running =
+            [new("ETABS", 23, 1), new("ETABS", 22, 2), new("SAP2000", 23, 3), new("ETABS", null, 4), new("ETABS", 23, 5)];
+        Assert.Equal([1, 4, 5], InstanceLimit.Counted(running, "etabs", 23).Select(p => p.Pid));
+        Assert.Equal([3], InstanceLimit.Counted(running, "SAP2000", 23).Select(p => p.Pid));
+        Assert.Empty(InstanceLimit.Counted(running, "SAP2000", 27));
+        Assert.Equal([1, 2, 4, 5], InstanceLimit.Counted(running, "ETABS", null).Select(p => p.Pid));
+    }
+
+    [Fact]
+    public void InstanceCapErrorNamesTheProgramsAndHowToChangeTheCap()
+    {
+        string message = InstanceLimit.LimitReached([new("ETABS", 23, 4120), new("ETABS", null, 5388), new("ETABS", 23, 6012)], "ETABS", 23, 3);
+        Assert.StartsWith("3 ETABS 23 program(s) are already running (process IDs 4120, 5388 (version unknown), 6012); the limit is 3 per product version.", message);
+        Assert.Contains("[Environment]::SetEnvironmentVariable('STRUCTURAL_MCP_CSI_MAX_INSTANCES', '4', 'User')", message);
+        Assert.Contains("without a restart", message);
+    }
+
     [Fact]
     public void MissedSeismicPatternNamesAreReportedWithoutChangingGenericVerification()
     {
