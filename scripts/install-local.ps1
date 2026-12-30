@@ -70,5 +70,4 @@ $running = @(Get-Process structural-mcp-csi -ErrorAction SilentlyContinue | Wher
 Write-Host ''
 Write-Host "Installed $version"
 Write-Host "Stable path: $(Join-Path $current 'structural-mcp-csi.exe')"
-# .NET loads the app's assemblies through the junction, so restart running servers promptly.
 if ($running) { Write-Host "$($running.Count) running server(s): restart them to use this build (Claude Code: /mcp, reconnect)." }

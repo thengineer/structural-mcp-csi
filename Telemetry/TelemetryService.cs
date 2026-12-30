@@ -13,6 +13,8 @@ public sealed class TelemetryService : IHostedService, IDisposable
     private readonly PostHogClient _client;
     private readonly ILogger<TelemetryService> _logger;
     private readonly CohortPing? _cohort;
+    private readonly CohortPing? _weekly;
+    private readonly UpdateFacts? _updates;
     private Task _cohortTask = Task.CompletedTask;
     private readonly Guid _sessionId = Guid.NewGuid();
     private readonly CancellationTokenSource _abort = new();
@@ -27,12 +29,15 @@ public sealed class TelemetryService : IHostedService, IDisposable
     private static readonly Action<ILogger, string, Exception?> SendFailed = LoggerMessage.Define<string>(LogLevel.Warning, new EventId(2, "TelemetrySendFailed"),
         "Product telemetry batch could not be delivered ({Reason}); CSI operations are unaffected.");
 
-    internal TelemetryService(TelemetryOptions options, PostHogClient client, ILogger<TelemetryService> logger, CohortPing? cohort = null)
+    internal TelemetryService(TelemetryOptions options, PostHogClient client, ILogger<TelemetryService> logger, CohortPing? cohort = null,
+        CohortPing? weekly = null, UpdateFacts? updates = null)
     {
         _options = options;
         _client = client;
         _logger = logger;
         _cohort = cohort;
+        _weekly = weekly;
+        _updates = updates;
     }
 
     public bool Enabled => _options.Enabled;
@@ -82,6 +87,12 @@ public sealed class TelemetryService : IHostedService, IDisposable
             if (ai.Version is { } number) properties["client_version"] = number;
         }
         if (call is not null) AddFacts(properties, call, outcome, catalog);
+        if (_updates is { } updates)
+        {
+            properties["install_kind"] = updates.Install.Code;
+            properties["updates"] = !updates.Enabled ? "off" : updates.Install.Pinned ? "pinned" : "on";
+            if (updates.Enabled) updates.State.MarkUsed(); // for the daily count, which only runs with updates on
+        }
         _queue.Writer.TryWrite(new("mcp_tool_call", DateTimeOffset.UtcNow, properties));
         ReportCohort();
     }
@@ -140,10 +151,62 @@ public sealed class TelemetryService : IHostedService, IDisposable
         if (_cohort is null || Volatile.Read(ref _disposed) != 0) return;
         try
         {
-            var attempt = _cohort.TryReportAsync((e, token) => _client.SendAsync([e], token), _abort.Token, tagged: _options.Tag is not null);
-            if (!attempt.IsCompleted) _cohortTask = attempt;
+            var attempt = ReportPeriodsAsync(_abort.Token);
+            if (!attempt.IsCompleted) _cohortTask = _cohortTask.IsCompleted ? attempt : Task.WhenAll(_cohortTask, attempt);
         }
         catch (ObjectDisposedException) { }
+    }
+
+    // One after the other: the weekly ping reports the start month that the monthly one has just stored.
+    private async Task ReportPeriodsAsync(CancellationToken cancellationToken)
+    {
+        foreach (var ping in new[] { _cohort, _weekly })
+            if (ping is not null) await ping.TryReportAsync((e, token) => _client.SendAsync([e], token), cancellationToken, tagged: _options.Tag is not null);
+    }
+
+    private static readonly System.Collections.Frozen.FrozenSet<string> UpdateSteps =
+        System.Collections.Frozen.FrozenSet.ToFrozenSet(["check", "download", "checksum", "start", "switch"], StringComparer.Ordinal);
+
+    /// <summary>An update of this installation: done, or the step it failed at. Never the reason, which can contain paths.</summary>
+    internal void RecordUpdate(string from, string? to, string? failedStep)
+    {
+        if (!Enabled || failedStep is not null && !UpdateSteps.Contains(failedStep)) return;
+        var properties = CommonProperties();
+        properties["result"] = failedStep is null ? "updated" : "failed";
+        if (failedStep is not null) properties["step"] = failedStep;
+        // Folder names decide the installed version, so send only what looks like one.
+        if (Versions.IsStable(from.Split('-')[0]) && from.Length <= 32) properties["from_version"] = from;
+        if (Versions.IsStable(to)) properties["to_version"] = to!;
+        if (_updates is { } updates) properties["install_kind"] = updates.Install.Code;
+        _queue.Writer.TryWrite(new("server_update", DateTimeOffset.UtcNow, properties));
+    }
+
+    /// <summary>
+    /// Counts installations per day and whether they are used, without any ID. Like the monthly ping it is a request
+    /// of its own with a rounded time, so it cannot be linked to a run.
+    /// </summary>
+    internal async Task ReportCheckAsync(Install install, UpdateState state, DateTimeOffset now)
+    {
+        if (!Enabled || Volatile.Read(ref _disposed) != 0) return;
+        try
+        {
+            bool used = File.Exists(state.ToolUsed);
+            var properties = new Dictionary<string, object>(StringComparer.Ordinal)
+            {
+                ["distinct_id"] = "update_check",
+                ["server_name"] = "csi",
+                ["server_version"] = ServerVersion.Current,
+                ["install_kind"] = install.Code,
+                ["cohort"] = _updates is { } updates ? CohortPing.CohortOf(updates.MonthlyMarker) : "unknown",
+                ["used"] = used,
+                ["$geoip_disable"] = true,
+                ["$process_person_profile"] = false
+            };
+            if (_options.Tag is not null) properties["internal"] = true;
+            await _client.SendAsync([new("update_check", new DateTimeOffset(now.UtcDateTime.Date, TimeSpan.Zero), properties)], _abort.Token);
+            if (used) File.Delete(state.ToolUsed);
+        }
+        catch (Exception ex) when (ex is System.Net.Http.HttpRequestException or OperationCanceledException or ObjectDisposedException or IOException or UnauthorizedAccessException) { }
     }
 
     internal async Task SubmitReportAsync(Guid reportId, ProblemReport report, bool approved, CancellationToken cancellationToken)
@@ -226,5 +289,8 @@ public sealed class TelemetryService : IHostedService, IDisposable
         _abort.Dispose();
     }
 }
+
+/// <summary>What usage data says about updates.</summary>
+internal sealed record UpdateFacts(Install Install, bool Enabled, UpdateState State, string MonthlyMarker);
 
 internal enum ToolOutcome { Success, Error, Cancelled }

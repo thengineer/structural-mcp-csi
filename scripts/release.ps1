@@ -44,6 +44,9 @@ try {
     if ((git rev-parse HEAD) -ne (git rev-parse origin/main)) { throw 'main differs from origin/main. Pull or push first.' }
     if (git tag --list $tag) { throw "Tag $tag already exists." }
 
+    # Without them, nobody who installs this version could ever be updated automatically.
+    if ([regex]::Matches((Get-Content AutoUpdates/public-keys.pem -Raw), 'BEGIN PUBLIC KEY').Count -lt 2) { throw 'AutoUpdates/public-keys.pem holds no keys. Run scripts/new-update-key.ps1 once and commit the file.' }
+
     Write-Host "== Unit tests"
     Invoke-Checked 'Unit tests' { dotnet test tests -c Release --nologo -v q }
 
@@ -65,6 +68,7 @@ try {
     if ($answer -notmatch '^(y|yes)$') { Write-Host 'Not tagged.'; return }
     Invoke-Checked 'git tag' { git tag -a $tag -m "Release $tag" }
     Invoke-Checked 'git push' { git push origin $tag }
+    Write-Host "Existing installations get it once you run ./scripts/approve-update.ps1 -Version $Version, some days from now."
     Write-Host "Pushed $tag. Follow the release at https://github.com/thengineer/structural-mcp-csi/actions"
     Remove-Item $package -Recurse -Force -ErrorAction SilentlyContinue
 }

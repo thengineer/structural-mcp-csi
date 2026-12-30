@@ -7,7 +7,10 @@ Downloads the newest release from GitHub, checks it against the release's SHA-25
 starts, and installs it to <Root>\versions\<version>. The junction <Root>\current points to the
 installed version and is added to the user's PATH, so the command is always "structural-mcp-csi".
 
-Run it again to update. A running server can't be overwritten, but the junction can be switched:
+The installed server then updates itself. To stay on one version, for example during a project, install it
+with -Version; running the script without -Version returns to the newest one and to automatic updates.
+
+Run it again to update by hand. A running server can't be overwritten, but the junction can be switched:
 restart the AI client afterwards. The version before the new one is kept, older ones are deleted.
 
 Works in Windows PowerShell 5.1 and PowerShell 7.
@@ -16,7 +19,8 @@ Works in Windows PowerShell 5.1 and PowerShell 7.
 irm https://raw.githubusercontent.com/thengineer/structural-mcp-csi/main/scripts/install.ps1 | iex
 
 .EXAMPLE
-./scripts/install.ps1 -Version 0.5.0
+# Install this version and stay on it
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/thengineer/structural-mcp-csi/main/scripts/install.ps1))) -Version 0.7.0
 #>
 param(
     [string]$Version,
@@ -33,6 +37,7 @@ param(
     $releases = 'https://github.com/thengineer/structural-mcp-csi/releases'
     $name = 'structural-mcp-csi'
 
+    $stay = [bool]$Version
     if (-not $Version) {
         # The redirect names the newest stable release. Unlike the API, it has no hourly limit per
         # address, which a company network would share.
@@ -109,6 +114,11 @@ param(
         }
     }
 
+    # The server looks for this file before it updates itself.
+    $pinned = Join-Path $Root 'pinned'
+    if ($stay) { [IO.File]::WriteAllText($pinned, 'Installed with -Version: no automatic updates.') }
+    elseif (Test-Path $pinned) { Remove-Item $pinned -Force }
+
     if (-not $NoPath) {
         # Through the registry, because [Environment] would replace variables such as %USERPROFILE% in PATH.
         $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
@@ -134,5 +144,7 @@ param(
     elseif ($previous -eq $Version) { Write-Host "$name $Version is already installed." }
     else { Write-Host "Changed $name from $previous to $Version." }
     Write-Host "Program: $(Join-Path $current "$name.exe")"
+    if ($stay) { Write-Host 'It stays on this version. Run the script without -Version to get automatic updates again.' }
+    elseif ([version]($Version -replace '-.*') -gt [version]'0.6.0') { Write-Host 'It updates itself from now on (turn off: https://github.com/thengineer/structural-mcp-csi#updates).' }
     Write-Host 'Restart your AI client completely so that it uses this version.'
 } $Version $Root $NoPath

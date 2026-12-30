@@ -26,6 +26,7 @@
     <EmbeddedResource Include="docs/GEOMETRY.md" LogicalName="CsiMcp.GeometrySchema" />
     <EmbeddedResource Include="docs/MODEL-VERSIONS.md" LogicalName="CsiMcp.ModelVersions" />
     <EmbeddedResource Include="docs/SESSION-RECOVERY.md" LogicalName="CsiMcp.SessionRecovery" />
+    <EmbeddedResource Include="AutoUpdates/public-keys.pem" LogicalName="CsiMcp.UpdateKeys" />
     <Compile Remove="tests/**/*.cs" />
     <InternalsVisibleTo Include="CsiMcp.Tests" />
     <!-- Compile-time only: CSI's assembly is loaded from the user's installation at runtime (Csi/CsiApi.cs). -->
