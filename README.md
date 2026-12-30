@@ -124,7 +124,7 @@ Agents that can run commands (Claude Code, Codex, Copilot, Cursor) follow the in
 
 **Claude Desktop:** download `structural-mcp-csi.mcpb` from [Releases](https://github.com/thengineer/structural-mcp-csi/releases/latest) and open it.
 
-**Claude Code:** `/plugin install structural-mcp-csi --marketplace thengineer/structural-mcp-csi` installs the server plus a skill that tells Claude when to use it.
+**Claude Code:** `/plugin install structural-mcp-csi --marketplace thengineer/structural-mcp-csi` installs the server plus a skill that tells Claude when to use it. Then turn on automatic updates, which Claude Code leaves off for community plugins: type `/plugin`, open **Marketplaces**, select `structural-mcp-csi` and choose **Enable auto-update**. A new version is used the next time you start Claude Code.
 
 **Codex, Copilot and other clients:** run this in PowerShell. It downloads the newest release, checks it and installs it for your Windows user, without administrator rights ([see what it does](scripts/install.ps1)):
 
@@ -138,7 +138,11 @@ Then register the `structural-mcp-csi` command and restart the client:
 - **VS Code (Copilot):** [![Install in VS Code](https://img.shields.io/badge/VS_Code-Install_MCP_server-0098FF?logo=visualstudiocode)](https://vscode.dev/redirect?url=vscode%3Amcp%2Finstall%3F%257B%2522name%2522%253A%2522structural-mcp-csi%2522%252C%2522type%2522%253A%2522stdio%2522%252C%2522command%2522%253A%2522structural-mcp-csi%2522%257D)
 - **Copilot CLI:** run `/mcp add` and enter `structural-mcp-csi` as the command.
 
-**To update,** run the same PowerShell line again and restart the client. You don't need to register the command again.
+**To update:**
+
+- **Claude Code:** with automatic updates on, there is nothing to do. Otherwise run `claude plugin marketplace update structural-mcp-csi`, then `claude plugin update structural-mcp-csi@structural-mcp-csi`, and restart Claude Code.
+- **Claude Desktop:** download the newest `structural-mcp-csi.mcpb` and open it.
+- **Codex, Copilot and other clients:** run the same PowerShell line again and restart the client. You don't need to register the command again.
 </details>
 
 <details>
@@ -148,7 +152,7 @@ Install only from this repository's GitHub releases. Ask the user before each st
 
 1. **Check requirements.** ETABS, SAP2000, SAFE or CSiBridge is installed under `C:\Program Files\Computers and Structures\`. If none is installed, stop and tell the user.
 2. **Install for your client.**
-   - **Claude Code:** run `claude plugin install structural-mcp-csi --marketplace thengineer/structural-mcp-csi`. On older versions, run `claude plugin marketplace add thengineer/structural-mcp-csi`, then `claude plugin install structural-mcp-csi@structural-mcp-csi`. This installs the server too; skip step 3.
+   - **Claude Code:** run `claude plugin install structural-mcp-csi --marketplace thengineer/structural-mcp-csi`. On older versions, run `claude plugin marketplace add thengineer/structural-mcp-csi`, then `claude plugin install structural-mcp-csi@structural-mcp-csi`. This installs the server too; skip step 3. Automatic updates are off by default; tell the user how to turn them on: `/plugin` > **Marketplaces** > `structural-mcp-csi` > **Enable auto-update**. To update now, run `claude plugin marketplace update structural-mcp-csi`, then `claude plugin update structural-mcp-csi@structural-mcp-csi`.
    - **Claude Desktop, or any client without a shell:** tell the user to download `structural-mcp-csi.mcpb` from the latest release and open it.
    - **Other clients:** run `powershell -NoProfile -Command "irm https://raw.githubusercontent.com/thengineer/structural-mcp-csi/main/scripts/install.ps1 | iex"`. Run it again to update. If the script is blocked, use the zip as described under *Install from the zip*, and check it against the release's `.sha256` file.
 3. **Register the server.** It is a stdio server: command `structural-mcp-csi` (or the full path to `structural-mcp-csi.exe` if the client can't find it; the script prints that path), no arguments.

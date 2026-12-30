@@ -125,4 +125,6 @@ The bundle's manifest is `packaging/mcpb/manifest.json`. `scripts/ci/New-McpbBun
 
 For stable versions (no `-` suffix), a second job publishes `packaging/server.json` to the [official MCP Registry](https://registry.modelcontextprotocol.io) as `io.github.thengineer/structural-mcp-csi`, pointing at the release's `.mcpb`. It signs in with the workflow's GitHub OIDC token, so it needs no secret. GitHub's MCP registry and other directories pick up servers from there.
 
+A third job, `claude-plugin`, also only for stable versions, sets the version and the download URL in the Claude Code plugin (`plugins/structural-mcp-csi/.claude-plugin/plugin.json`) and commits that to `main`, so pull `main` after a release. Claude Code offers an update only when the version changes, and downloads the server again only when the URL changes. Do not edit either by hand. If `main` gets branch protection, let GitHub Actions bypass it, or this job fails.
+
 CI has no CSI installation. It compiles against API 2.12 from the third-party NuGet package `CSIAPIv1-All`, pinned by SHA-256 in `scripts/ci/Get-CsiApiReference.ps1`. That DLL is never shipped.

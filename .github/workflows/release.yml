@@ -112,7 +112,7 @@ jobs:
           if ('${{ steps.version.outputs.prerelease }}' -eq 'true') { $flags += '--prerelease' }
           "${{ steps.mcpb.outputs.sha256 }}  $(Split-Path $mcpb -Leaf)" | Set-Content "$mcpb.sha256" -Encoding ascii -NoNewline
           # A copy under a fixed name, so releases/latest/download/structural-mcp-csi.mcpb always resolves
-          # (the Claude Code plugin installs from that URL).
+          # (Claude Code plugins older than 0.6.0 still install from that URL).
           $latest = Join-Path (Split-Path $mcpb) 'structural-mcp-csi.mcpb'
           Copy-Item $mcpb $latest
           gh release create '${{ github.ref_name }}' $zip "$zip.sha256" $mcpb "$mcpb.sha256" $latest @flags
@@ -169,3 +169,40 @@ jobs:
         run: |
           ./mcp-publisher login github-oidc
           ./mcp-publisher publish server.json
+
+  claude-plugin:
+    # Builds nothing: sets the version and the server's download URL in the Claude Code plugin's
+    # plugin.json and commits that to main, where Claude Code looks for updates. It needs both: it
+    # offers an update only when the version changes, and downloads the server again only when the
+    # URL changes. Runs after the release job, because the URL must exist first. Stable releases only.
+    needs: release
+    if: needs.release.outputs.prerelease == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+
+      - name: Set version and download URL in plugin.json
+        env:
+          VERSION: ${{ needs.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          file=plugins/structural-mcp-csi/.claude-plugin/plugin.json
+          url="https://github.com/${GITHUB_REPOSITORY}/releases/download/v${VERSION}/structural-mcp-csi-${VERSION}.mcpb"
+          current=$(jq -r .version "$file")
+          # Running an old release's job again must not take users back to it.
+          if [ "$(printf '%s\n' "$current" "$VERSION" | sort -V | tail -1)" != "$VERSION" ]; then
+            echo "The plugin is already at $current."; exit 0
+          fi
+          curl --fail --location --silent --show-error --output /dev/null "$url"
+          jq --arg v "$VERSION" --arg url "$url" '.version = $v | .mcpServers = $url' "$file" > plugin.json
+          mv plugin.json "$file"
+          if git diff --quiet; then echo "Nothing to change."; exit 0; fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m "Update the Claude Code plugin to $VERSION" -- "$file"
+          git push origin HEAD:main
