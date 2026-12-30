@@ -57,7 +57,9 @@ def main():
                     name = tool["name"]
                     if name == "report_problem":
                         assert "telemetry" not in tool["inputSchema"]["properties"]
+                        assert not {"confirmation", "server"} & tool["inputSchema"]["properties"].keys()
                         arguments = {"client": "synthetic-smoke",
+                                     "category": "other",
                                      "context": "Synthetic telemetry smoke test",
                                      "problem": "Verify problem-report delivery; no action required",
                                      "errorLog": "none",

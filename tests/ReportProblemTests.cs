@@ -9,7 +9,7 @@ namespace CsiMcp.Tests;
 
 public class ReportProblemTests
 {
-    private static ProblemReport Report(string client = "Claude Code, Opus", string log = "none") => new(client, "context", "problem", log);
+    private static ProblemReport Report(string client = "Claude Code, Opus", string log = "none") => new(client, ProblemCategory.StillFailsAfterRetry, "context", "problem", log);
 
     [Fact]
     public async Task ConcurrentReportsAreSavedAsCompleteLinesAfterAnExistingRecord()
@@ -26,6 +26,7 @@ public class ReportProblemTests
             Assert.Equal(ids.Order(), saved.Select(r => r.GetProperty("reportId").GetGuid()).Order());
             Assert.All(saved, r => Assert.Equal("line one\nline two ∆", r.GetProperty("errorLog").GetString()));
             Assert.All(saved, r => Assert.Equal("Claude Code, Opus", r.GetProperty("client").GetString()));
+            Assert.All(saved, r => Assert.Equal("still_fails_after_retry", r.GetProperty("category").GetString()));
         }
         finally { File.Delete(path); }
     }
@@ -63,8 +64,10 @@ public class ReportProblemTests
         Assert.Contains("errorLog contains a file path", error.Message);
         Assert.DoesNotContain("Secret", error.Message);
         Assert.StartsWith("invalid_input: ", Assert.Throws<McpException>(() => Report(client: " ").Check()).Message);
-        Assert.StartsWith("invalid_input: ", Assert.Throws<McpException>(() => Report(log: new('x', 30001)).Check()).Message);
-        Report(log: new string('x', 30000)).Check();
+        Assert.StartsWith("invalid_input: ", Assert.Throws<McpException>(() => Report(log: new('x', 3001)).Check()).Message);
+        Report(log: new string('x', 3000)).Check();
+        Assert.Contains("problem has 301 of 300", Assert.Throws<McpException>(() => (Report() with { Problem = new('x', 301) }).Check()).Message);
+        Assert.StartsWith("invalid_input: ", Assert.Throws<McpException>(() => (Report() with { Category = (ProblemCategory)99 }).Check()).Message);
     }
 
     [Fact]
@@ -74,12 +77,12 @@ public class ReportProblemTests
         var options = new TelemetryOptions("false", null, null);
         using var client = new HttpClient();
         using var telemetry = new TelemetryService(options, new PostHogClient(client, options), NullLogger<TelemetryService>.Instance);
-        var receipt = await ReportProblemTool.ReportProblemAsync("Claude Code, Opus", "Adding beams", "It failed", "line one\nline two", telemetry);
+        var receipt = await ReportProblemTool.DecideAsync(new("Claude Code, Opus", ProblemCategory.NoEffect, "Adding beams", "It failed", "line one\nline two"), false, telemetry, null, default);
         Assert.False(receipt.Sent);
         Assert.Null(receipt.ReportId);
-        foreach (string part in new[] { "Claude Code, Opus", "Adding beams", "It failed", "> **Error log:** line one\n> line two", "\"no\"" })
+        foreach (string part in new[] { "Claude Code, Opus", "It reported success, but nothing changed", "Adding beams", "It failed", "> **Error log:** line one\n> line two", "\"no\"" })
             Assert.Contains(part, receipt.ShowUser!.ReplaceLineEndings("\n"));
-        var error = await Assert.ThrowsAsync<McpException>(() => ReportProblemTool.ReportProblemAsync("c", "c", "p", "none", telemetry, userApproved: true));
+        var error = await Assert.ThrowsAsync<McpException>(() => ReportProblemTool.DecideAsync(Report(), true, telemetry, null, default));
         Assert.StartsWith("report_unavailable: ", error.Message);
     }
 
