@@ -79,6 +79,7 @@ Example prompts:
 - `get_table_fields`: Fields of one exact table key.
 - `read_database`: Export tables to CSVs in directory.
 - `apply_database`: Apply edited CSVs from this session's ForEditing export (same directory + tableKeys).
+- `approve_changes`: Ask the user to approve open differences after apply_database, or saving a model in unknown state (then close_model saveChanges=true).
 - `list_result_selections`: Case, combo and group names for read_database.
 
 **Analysis**
@@ -103,6 +104,13 @@ Example prompts:
 ## Your feedback matters
 
 Every workflow reveals something new: a place where an agent gets stuck, or a limitation of ETABS or SAP2000. When an agent gets stuck, it drafts a report of what got in its way, with the error log and without names or file paths. You see the exact text and approve it before anything is sent. You can also ask for one: *"Report what just got in your way."*
+
+
+## You approve what ETABS and SAP2000 change
+
+ETABS and SAP2000 sometimes store something else than they were told: they recalculate a value, ignore an edit, or add rows. After every table edit, the server compares the whole table with what was submitted and shows you each difference beyond rounding. Until you approve, it does not edit further, run an analysis, or save the model. If your AI client cannot show forms, the assistant asks you in the chat.
+
+This does not replace your own check of the model and its results.
 
 
 ## Requirements

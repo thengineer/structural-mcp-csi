@@ -435,6 +435,7 @@ def table_edit_round_trip(s):
     result = s.call("apply_database", sessionId=session, directory=directory, tableKeys=[table])
     check(result["fatalErrors"] == 0 and result["errors"] == 0, f"Import errors: {result}")
     check(table in result["verifiedTableKeys"], f"Import not verified: {result}")
+    settle(s, session, result)
     _, _, after = s.read_table(session, table)
     check(any(row[name] == "IT_LIVE" for row in after), "IT_LIVE missing after import")
 
@@ -485,9 +486,25 @@ def rows_csi_keeps(s):
     check(all(any(label in text for text in warnings) for label in kept), f"No warning names {kept}: {warnings}")
     _, _, after = s.read_table(session, table)
     check({row[name] for row in after} == {rows[0][name]} | kept | set(differences[0]["rowsAddedByCsi"]), f"Read-back: {after}")
-    state = next(item for item in s.server.tool("list_sessions") if item["sessionId"] == session)
-    check(state["integrity"] == "Modified", f"Session is {state['integrity']}: {state.get('integrityDetail')}")
+    check(integrity(s, session) == "NeedsApproval", "Kept rows did not need approval")
+    approve(s, session, result)
     s.close(session, saveChanges=False)
+
+
+def integrity(s, session):
+    return next(i for i in s.server.tool("list_sessions") if i["sessionId"] == session)["integrity"]
+
+
+def settle(s, session, result):
+    if result.get("approval"):
+        approve(s, session, result)
+
+
+def approve(s, session, result):
+    """Answer the question as a user would in the chat: this test client shows no forms."""
+    check(result.get("approval", {}).get("status") == "open" and "Keep these values?" in result["approval"]["message"], f"No question: {result}")
+    answer = s.call("approve_changes", sessionId=session, userApproved=True)
+    check(answer["status"] == "approved" and integrity(s, session) == "Modified", f"Approval: {answer}")
 
 
 def analysis_and_results(s):
@@ -536,19 +553,25 @@ def ordinary_edits_verify(s):
 
     def verified(label, table, edit):
         result = edit_table(s, session, table, edit)
-        integrity = next(i for i in s.server.tool("list_sessions") if i["sessionId"] == session)["integrity"]
         # SAP2000 may add its default materials along the way; the submitted rows still have to be right.
-        if result["unverifiedTableKeys"] or integrity != "Modified" or etabs and table not in result["verifiedTableKeys"]:
+        if result["unverifiedTableKeys"] or result.get("mismatches") or etabs and table not in result["verifiedTableKeys"]:
             log = pathlib.Path(result["importLogPath"]).read_text(encoding="utf-8", errors="replace")
-            raise CheckFailed(f"{label}: {integrity}, {result.get('mismatches')}, errors {result['errors']}: {log[-1500:]}")
+            raise CheckFailed(f"{label}: {integrity(s, session)}, {result.get('mismatches')}, errors {result['errors']}: {log[-1500:]}")
+        asked = "approval" in result and result["approval"] is not None
+        print(f"      {label}: {'asked: ' + result['approval']['message'].split('did not store', 1)[-1] if asked else 'nothing to approve'}")
+        if asked:
+            approve(s, session, result)
+        check(integrity(s, session) == "Modified", f"{label}: session is {integrity(s, session)}")
         return result
 
     materials = "Material Properties - Basic Mechanical Properties" if etabs else "Material Properties 02 - Basic Mechanical Properties"
     verified("unedited materials", materials, lambda rows: None)
+    again = verified("unedited materials again", materials, lambda rows: None)
+    check(not again.get("approval"), f"Asked twice about the same known change: {again}")
     verified("elastic modulus", materials, lambda rows: rows[0].update(E1="5000"))
     result = verified("unit weight", materials, lambda rows: rows[0].update(UnitWeight="0.0001"))
     # ETABS derives the mass from the weight; SAP2000 keeps the two apart.
-    listed = [c["field"] for t in result.get("acceptedDifferences") or [] for c in t["examples"]]
+    listed = [c["field"] for t in result.get("knownChanges") or [] for c in t["examples"]]
     check(not etabs or "UnitMass" in listed, f"New mass not listed: {result}")
 
     groups, members = ("Group Definitions", "Group Assignments") if etabs else ("Groups 1 - Definitions", "Groups 2 - Assignments")
@@ -575,8 +598,14 @@ def ordinary_edits_verify(s):
         result = edit_table(s, session, "Material Properties 03b - Concrete Data", lambda rows: rows[0].update(eFc="5.5"))
         cells = [c for t in result.get("mismatches") or [] for c in t["cells"]]
         check([c["field"] for c in cells] == ["eFc"] and "did not take" in cells[0]["note"], f"Ignored strength not flagged: {result}")
-        state = next(i for i in s.server.tool("list_sessions") if i["sessionId"] == session)
-        check(state["integrity"] == "Uncertain", f"Session is {state['integrity']} after a mismatch")
+        check(integrity(s, session) == "NeedsApproval", "An ignored edit did not need approval")
+        # Neither saving on close nor going on works around the question.
+        for tool, arguments in (("close_model", {"saveChanges": True}), ("run_analysis", {})):
+            try:
+                s.call(tool, sessionId=session, **arguments)
+                raise CheckFailed(f"{tool} ran without approval")
+            except ToolError as error:
+                check("approval_required" in str(error), f"{tool}: {error}")
     s.close(session, saveChanges=False)
 
 
@@ -636,6 +665,7 @@ def results_by_case_and_combination(s):
     append_row(path, {key: dead if value is None else value for key, value in s.profile["combo_row"].items()})
     result = s.call("apply_database", sessionId=session, directory=directory, tableKeys=[table])
     check(result["fatalErrors"] == 0 and result["errors"] == 0, f"Import errors: {result}")
+    settle(s, session, result)
     selections = s.call("list_result_selections", sessionId=session)
     check("IT-COMBO" in selections["combos"], f"IT-COMBO missing from {selections['combos']}")
     run = s.call("run_analysis", sessionId=session)

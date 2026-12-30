@@ -126,7 +126,7 @@ public class TableExchangeTests : IDisposable
             CsiSessions.Recorded(_session, s => CsiTableExchange.ApplyDatabase(s, _folder.FullName, keys));
             Assert.Equal("not_verified", call.Facts!.Result);
             Assert.Equal(["Second"], call.Facts.NotVerified!);
-            Assert.Equal(ModelIntegrity.Uncertain, call.ModelState);
+            Assert.Equal(ModelIntegrity.NeedsApproval, call.ModelState);
         }
         finally { ToolCall.Current = null; }
     }
@@ -146,7 +146,7 @@ public class TableExchangeTests : IDisposable
     }
 
     [Fact]
-    public void PartialApplyMarksSessionUncertainEvenWithSuccessfulReturnCode()
+    public void APartialApplyNeedsApprovalEvenWithSuccessfulReturnCode()
     {
         string[] keys = ["First", "Second"];
         var exports = CsiTableExchange.ReadDatabase(_session, _folder.FullName, keys, TableReadMode.ForEditing);
@@ -157,8 +157,9 @@ public class TableExchangeTests : IDisposable
         Assert.Equal(0, result.ReturnCode);
         Assert.Equal(new[] { "First" }, result.VerifiedTableKeys);
         Assert.Equal(new[] { "Second" }, result.UnverifiedTableKeys);
-        Assert.Equal(ModelIntegrity.Uncertain, _session.Integrity);
+        Assert.Equal(ModelIntegrity.NeedsApproval, _session.Integrity);
         Assert.Contains(result.ImportLogPath, _session.IntegrityDetail);
+        Assert.Contains("Rows that are not in the model: South", result.Approval!.Message);
         var mismatch = Assert.Single(result.Mismatches!);
         Assert.Equal("Second", mismatch.TableKey);
         Assert.Equal(new[] { "South" }, mismatch.MissingRows);
@@ -168,19 +169,73 @@ public class TableExchangeTests : IDisposable
     }
 
     [Fact]
-    public void ABlockedSessionSaysWhichValueCameBackDifferent()
+    public void AChangedValueStaysOpenUntilTheUserApprovesItOrItIsCorrected()
     {
         string[] keys = ["First"];
+        var result = ApplyWithUnitError();
+        Assert.Equal(keys, result.UnverifiedTableKeys);
+        Assert.Equal("open", result.Approval!.Status);
+        Assert.Contains("[kip/in]: 2.5 → 2500 (", result.Approval.Message);
+        Assert.Contains("unit conversion", result.Approval.Message);
+        // Nothing that changes or saves the model goes through, above all not saving it and opening it again.
+        foreach (Action refused in new Action[] { () => _session.RequireEditAccess(), () => _session.RunAnalysis(), () => _session.Save(), () => _session.Close(true),
+            () => _session.Close(), () => CsiTableExchange.ReadDatabase(_session, _folder.FullName, ["Second"], TableReadMode.ForEditing) })
+            Assert.StartsWith("approval_required", Assert.Throws<McpException>(refused).Message);
+
+        // Importing the wrong value again verifies in itself, but does not settle it.
+        CsiTableExchange.ReadDatabase(_session, _folder.FullName, keys, TableReadMode.ForEditing);
+        var again = CsiTableExchange.ApplyDatabase(_session, _folder.FullName, keys);
+        Assert.Equal(ModelIntegrity.NeedsApproval, _session.Integrity);
+        Assert.Contains("2.5 → 2500", again.Approval!.Message);
+
+        _afterApply = null;
+        var export = CsiTableExchange.ReadDatabase(_session, _folder.FullName, keys, TableReadMode.ForEditing);
+        File.WriteAllText(export[0].CsvPath, "Name\r\n2.5\r\n");
+        Assert.Null(CsiTableExchange.ApplyDatabase(_session, _folder.FullName, keys).Approval);
+        Assert.Equal(ModelIntegrity.Modified, _session.Integrity);
+        Assert.Null(_session.IntegrityDetail);
+        Assert.Null(_session.Open);
+    }
+
+    [Fact]
+    public void AnApprovalCoversOnlyTheDifferencesItWasGivenFor()
+    {
+        string log = ApplyWithUnitError().ImportLogPath;
+        var first = _session.ToApprove()!;
+        CsiTableExchange.ReadDatabase(_session, _folder.FullName, ["First"], TableReadMode.ForEditing);
+        _afterApply = () => _live["First"] = "2500000";
+        CsiTableExchange.ApplyDatabase(_session, _folder.FullName, ["First"]);
+        Assert.False(_session.Approve(first, "late"));
+        Assert.Equal(ModelIntegrity.NeedsApproval, _session.Integrity);
+        Assert.True(_session.Approve(_session.ToApprove()!, "Approved in a test"));
+        Assert.Equal(ModelIntegrity.Modified, _session.Integrity);
+        Assert.DoesNotContain("Approved", File.ReadAllText(log));
+        Assert.Contains(_folder.EnumerateFiles("*.log"), file => File.ReadAllText(file.FullName).Contains("Approved in a test"));
+        _session.RequireEditAccess();
+    }
+
+    [Fact]
+    public void AnUnknownStateIsSavedOnlyAfterApproval()
+    {
+        _session.MarkUncertain("The import was interrupted.");
+        Assert.StartsWith("approval_required", Assert.Throws<McpException>(() => _session.Close(true)).Message);
+        var question = _session.ToApprove()!;
+        Assert.Contains("The import was interrupted.", question.Question);
+        Assert.True(_session.Approve(question, "yes"));
+        // Approving the save does not make the state known.
+        Assert.StartsWith("needs_recovery", Assert.Throws<McpException>(() => _session.RequireEditAccess()).Message);
+        Assert.Null(_session.ToApprove());
+        _session.MarkUncertain("Something else failed.");
+        Assert.StartsWith("approval_required", Assert.Throws<McpException>(() => _session.Close(true)).Message);
+    }
+
+    private TableApplyResult ApplyWithUnitError()
+    {
         _live["First"] = "2.5";
         _units = "kip/in";
-        CsiTableExchange.ReadDatabase(_session, _folder.FullName, keys, TableReadMode.ForEditing);
+        CsiTableExchange.ReadDatabase(_session, _folder.FullName, ["First"], TableReadMode.ForEditing);
         _afterApply = () => _live["First"] = "2500";
-        var result = CsiTableExchange.ApplyDatabase(_session, _folder.FullName, keys);
-        Assert.Equal(keys, result.UnverifiedTableKeys);
-        string refusal = Assert.Throws<McpException>(() => CsiTableExchange.ApplyDatabase(_session, _folder.FullName, keys)).Message;
-        Assert.StartsWith("needs_recovery", refusal);
-        Assert.Contains("[kip/in]: submitted '2.5', read back '2500'", refusal);
-        Assert.Contains("unit conversion", refusal);
+        return CsiTableExchange.ApplyDatabase(_session, _folder.FullName, ["First"]);
     }
 
     private TableApplyResult DeleteAllButNorth(string readBack)
@@ -194,7 +249,7 @@ public class TableExchangeTests : IDisposable
     }
 
     [Fact]
-    public void RowsCsiKeptOrAddedAreReportedAndTheSessionStaysUsable()
+    public void RowsCsiKeptOrAddedNeedApproval()
     {
         _importLog = "*** Warning Message 1 ***\r\nCan not delete StillUsed!  It is used in Frame1.\r\n\r\n";
         var result = DeleteAllButNorth("Default-1\r\nNorth\r\nStillUsed");
@@ -205,7 +260,9 @@ public class TableExchangeTests : IDisposable
         Assert.Equal(new[] { "StillUsed" }, difference.RowsKeptByCsi);
         Assert.Equal(new[] { "Default-1" }, difference.RowsAddedByCsi);
         Assert.Equal(new[] { "Can not delete StillUsed!  It is used in Frame1." }, result.CsiWarnings);
-        Assert.Equal(ModelIntegrity.Modified, _session.Integrity);
+        Assert.Equal(ModelIntegrity.NeedsApproval, _session.Integrity);
+        Assert.Contains("kept: StillUsed", result.Approval!.Message);
+        Assert.Contains("added on its own: Default-1", result.Approval.Message);
         Assert.Contains("StillUsed", File.ReadAllText(result.ImportLogPath));
     }
 
@@ -215,7 +272,8 @@ public class TableExchangeTests : IDisposable
         var result = DeleteAllButNorth("Other\r\nStillUsed");
         Assert.Equal(new[] { "First" }, result.UnverifiedTableKeys);
         Assert.Null(result.TablesWithDifferences);
-        Assert.Equal(ModelIntegrity.Uncertain, _session.Integrity);
+        Assert.Contains("not in the model: North", result.Approval!.Message);
+        Assert.Equal(ModelIntegrity.NeedsApproval, _session.Integrity);
     }
 
     [Fact]
@@ -224,6 +282,7 @@ public class TableExchangeTests : IDisposable
         _importErrors = 1;
         var result = DeleteAllButNorth("North\r\nStillUsed");
         Assert.Single(result.TablesWithDifferences!);
+        Assert.Null(result.Approval);
         Assert.Equal(ModelIntegrity.Uncertain, _session.Integrity);
     }
 

@@ -67,7 +67,28 @@ public class ReadBackTests
     {
         var check = Compare(Springs, [["S1", "1", ""]], [["S1", sent, ""]], [["S1", back, ""]]);
         Assert.True(check.Verified);
-        Assert.Empty(check.Accepted);
+        Assert.Empty(check.Rounded.Concat(check.Known));
+    }
+
+    [Theory]
+    [InlineData("2.402769605589257", "2.40277", true)]
+    [InlineData("2.40277", "2.402769605589257", true)]
+    [InlineData("1.2345675", "1.234568", true)]
+    [InlineData("0.35", "0.3500000001", true)]
+    [InlineData("0.35", "0.354", false)]
+    [InlineData("0.354", "0.35", false)]
+    [InlineData("3", "3.4", false)]
+    [InlineData("12.3456", "12", false)]
+    [InlineData("29000", "29000.4", false)]
+    [InlineData("1234567.8", "1234570", false)]
+    [InlineData("2.402769605589257", "2.40278", false)]
+    [InlineData("0.000001", "0", false)]
+    public void OnlyRoundingWithSixDigitsLeftPasses(string sent, string back, bool rounding)
+    {
+        var check = Compare(Springs, [["S1", sent, ""]], [["S1", sent, ""]], [["S1", back, ""]]);
+        Assert.Equal(rounding, check.Rounded.Length == 1 && check.Verified);
+        Assert.Equal(!rounding, check.Mismatches.Length == 1);
+        Assert.Empty(check.Known);
     }
 
     [Fact]
@@ -82,11 +103,14 @@ public class ReadBackTests
     }
 
     [Fact]
-    public void AMassThatAgreesToSixDigitsIsAcceptedAndListed()
+    public void AMassThatChangesInItsEighthDigitIsNotRoundingButRecalculated()
     {
         var check = Compare(Materials, [Concrete], [Concrete], [With(Concrete, 2, "2.2483325767166326E-07")]);
         Assert.True(check.Verified);
-        Assert.Equal(("UnitMass", ReadBack.SameSixDigits), (check.Accepted.Single().Field, check.Accepted.Single().Note));
+        Assert.Empty(check.Rounded);
+        Assert.Equal(("UnitMass", ReadBack.Recalculated), (check.Known.Single().Field, check.Known.Single().Note));
+        // The same change in a value CSI has no reason to recalculate is not known behavior.
+        Assert.Single(Compare(Springs, [["S1", "2.248332521000001", ""]], [["S1", "2.248332521000001", ""]], [["S1", "2.2483325767166326", ""]]).Mismatches);
         Assert.False(Compare(Materials, [Concrete], [Concrete], [With(Concrete, 2, "2.24834E-07")]).SubmittedRowsPresent);
     }
 
@@ -96,7 +120,7 @@ public class ReadBackTests
         var stiffer = With(Concrete, 3, "5000");
         var check = Compare(Materials, [Concrete], [stiffer], [With(stiffer, 4, "2083.3333333333335")]);
         Assert.True(check.Verified);
-        Assert.Equal(ReadBack.Recalculated, check.Accepted.Single().Note);
+        Assert.Equal(ReadBack.Recalculated, check.Known.Single().Note);
         Assert.False(Compare(Materials, [Concrete], [stiffer], [With(stiffer, 4, "2083333.3333333335")]).SubmittedRowsPresent);
         var heavier = With(Concrete, 1, "0.0001");
         Assert.True(Compare(Materials, [Concrete], [heavier], [With(heavier, 2, "2.5900791282449487E-07")]).Verified);
@@ -111,7 +135,7 @@ public class ReadBackTests
     {
         var check = Compare(Patterns, [Dead], [Dead, NewLive], [With(NewLive, 3, "g-new"), Dead]);
         Assert.True(check.Verified);
-        Assert.Equal(ReadBack.FilledIn, check.Accepted.Single().Note);
+        Assert.Equal(ReadBack.FilledIn, check.Known.Single().Note);
         Assert.False(Compare(Patterns, [Dead], [Dead, NewLive], [Dead, ["IT", "Dead", "0", "g-new"]]).SubmittedRowsPresent);
         // An existing row cannot stand in for the added one.
         Assert.Equal(["IT"], Compare(Patterns, [Dead], [Dead, NewLive], [Dead, With(Dead, 3, "g-copy")]).MissingRows);
@@ -141,7 +165,7 @@ public class ReadBackTests
         string[] section = ["W10X100", "11.1", "Magenta", "g-1"], back = ["W10X100", "11.1", "Blue", "g-2"];
         var check = Compare(fields, [section], [section], [back]);
         Assert.True(check.Verified);
-        Assert.Equal(2, check.Accepted.Length);
+        Assert.Equal(2, check.Known.Length);
         Assert.False(Compare(fields, [section], [With(section, 2, "Red")], [back]).SubmittedRowsPresent);
         Assert.False(Compare(fields, [section], [section], [With(back, 1, "11100")]).SubmittedRowsPresent);
     }

@@ -17,7 +17,7 @@ internal static class CsiTableExchange
         options = options?.Normalized();
         if (!Enum.IsDefined(mode)) throw new McpException("invalid_input: Unknown table read mode.");
         bool editing = mode == TableReadMode.ForEditing;
-        if (editing) session.RequireEditAccess();
+        if (editing) session.RequireEditAccess(correcting: tableKeys);
         if (editing && options?.Active == true) throw new McpException("invalid_input: Result filters apply to Display exports only.");
         if ((options?.ValueFields != null || options?.LocationFields != null) && options.Envelope is not (ResultEnvelope.AcrossCases or ResultEnvelope.ByCase))
             throw new McpException("invalid_input: valueFields and locationFields require a ByCase or AcrossCases envelope.");
@@ -87,7 +87,8 @@ internal static class CsiTableExchange
     public static TableApplyResult ApplyDatabase(CsiSession session, string directory, string[] tableKeys, CancellationToken cancellationToken = default,
         bool deleteMissingRows = false)
     {
-        session.RequireEditAccess();
+        session.RequireEditAccess(correcting: tableKeys);
+        var earlier = session.Open?.Tables ?? [];
         cancellationToken.ThrowIfCancellationRequested();
         ValidateSelection(session, tableKeys, true);
         string folder = Path.GetFullPath(directory);
@@ -159,7 +160,9 @@ internal static class CsiTableExchange
         // After commit begins, finish read-back even if the client cancels. The
         // model may already be changed and its actual outcome must be recorded.
         bool outcomeKnown = false;
+        bool NeedsApproval(ReadBack.Result check) => !check.Verified || check.Known.Any(cell => !session.KindApproved(ReadBack.KindOf(cell)));
         string firstMismatch = "";
+        var open = new List<OpenTable>();
         try
         {
             Exception? applyFailure = null;
@@ -177,15 +180,20 @@ internal static class CsiTableExchange
             var differences = new List<TableDifference>();
             var adjusted = new List<TableAdjustments>();
             var mismatches = new List<TableMismatch>();
+            bool allRead = true;
             foreach (var item in pending)
             {
                 try
                 {
                     var actual = ExportFromCsi(session, item.Key, item.Fields, true, out _);
                     var check = ReadBack.Compare(item.Key, item.Before, item.Data, actual, item.Fields);
-                    foreach (var cell in check.Accepted) logFile.WriteLine($"'{item.Key}': accepted {Line(cell)}");
+                    var first = earlier.FirstOrDefault(t => t.Key == item.Key);
+                    if (first is not null) check = check.With(ReadBack.Compare(item.Key, first.Before, first.Submitted, actual, item.Fields), first.Check);
+                    if (NeedsApproval(check))
+                        open.Add(first is null ? new(item.Key, item.Before, item.Data, item.Fields, check) : first with { Check = check });
+                    foreach (var cell in check.Rounded.Concat(check.Known)) logFile.WriteLine($"'{item.Key}': {Line(cell)}");
                     foreach (var cell in check.Mismatches) logFile.WriteLine($"'{item.Key}': MISMATCH {Line(cell)}");
-                    if (check.Accepted.Length > 0) adjusted.Add(Shown(item.Key, check.Accepted));
+                    if (check.Known.Length > 0) adjusted.Add(Shown(item.Key, check.Known));
                     if (check.Verified)
                     {
                         verified.Add(item.Key);
@@ -218,17 +226,43 @@ internal static class CsiTableExchange
                         }
                     }
                 }
-                catch (Exception ex) { logFile.WriteLine($"Read-back failed for '{item.Key}': {ex.Message}"); }
+                catch (Exception ex)
+                {
+                    allRead = false;
+                    logFile.WriteLine($"Read-back failed for '{item.Key}': {ex.Message}");
+                }
                 unverified.Add(item.Key);
             }
             if (applyFailure != null)
                 throw new McpException($"apply_interrupted: CSI apply was interrupted. Verified {verified.Count} of {pending.Count} tables. See {logPath} before retrying.", applyFailure);
-            outcomeKnown = code == 0 && fatal == 0 && errors == 0 && unverified.Count == 0;
-            if (outcomeKnown) session.MarkModified();
+            // Tables this correction left out can have changed along with the corrected ones.
+            foreach (var table in earlier.Where(t => !tableKeys.Contains(t.Key)))
+            {
+                try
+                {
+                    var check = ReadBack.Compare(table.Key, table.Before, table.Submitted, ExportFromCsi(session, table.Key, table.Fields, true, out _), table.Fields);
+                    if (NeedsApproval(check)) open.Add(table with { Check = check });
+                }
+                catch (Exception ex)
+                {
+                    allRead = false;
+                    logFile.WriteLine($"Read-back failed for '{table.Key}': {ex.Message}");
+                }
+            }
+            // The outcome is known once CSI reports no error and every table could be read back. Differences are then for the user to judge.
+            outcomeKnown = allRead && code == 0 && fatal == 0 && errors == 0;
+            ApprovalResult? approval = null;
+            if (outcomeKnown && open.Count > 0)
+            {
+                var question = OpenDifferences.InTables(session.Product, open.ToArray(), session.KindApproved, logPath);
+                session.AwaitApproval(question);
+                approval = new("open", question.Question);
+            }
+            else if (outcomeKnown) session.MarkModified();
             var messages = ImportWarnings(log);
             return new(code, fatal, errors, warnings, info, logPath, verified.ToArray(), unverified.ToArray(), skipped.ToArray(),
                 differences.Count > 0 ? differences.ToArray() : null, messages.Length > 0 ? Capped(messages, 20, " in the import log") : null,
-                mismatches.Count > 0 ? mismatches.ToArray() : null, adjusted.Count > 0 ? adjusted.ToArray() : null);
+                mismatches.Count > 0 ? mismatches.ToArray() : null, adjusted.Count > 0 ? adjusted.ToArray() : null, approval);
         }
         finally
         {

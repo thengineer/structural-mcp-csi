@@ -1,6 +1,4 @@
-using System.Diagnostics;
 using System.Text.Json;
-using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 
@@ -22,9 +20,7 @@ public sealed class ReportConfirmation
     internal string ProgramFor(bool userApproved) => userApproved && _programInChat is { } shown ? shown : ToolCall.LastProgram;
     internal void AskedInChat(ProblemReport report) => _programInChat = report.Program;
 
-    // 45 s stays below the 60 s after which some clients give up on a tool call. In a test on 2026-12-29 a person
-    // needed 0.9 s to press Esc, and an unattended Claude Code run cancelled the form after 0.07 s.
-    public ReportConfirmation() : this(TimeSpan.FromSeconds(45), TimeSpan.FromSeconds(0.5)) { }
+    public ReportConfirmation() : this(ClientForm.Timeout, ClientForm.FastestPerson) { }
 
     internal ReportConfirmation(TimeSpan timeout, TimeSpan fastestPerson) => (_timeout, _fastestPerson) = (timeout, fastestPerson);
 
@@ -36,39 +32,17 @@ public sealed class ReportConfirmation
         Func<ElicitRequestParams, CancellationToken, ValueTask<ElicitResult>>? elicit, CancellationToken cancellationToken)
     {
         if (elicit is null || _formsFail) return null;
-        long start = Stopwatch.GetTimestamp();
-        ElicitResult result;
-        using (var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+        var (outcome, result) = await ClientForm.AskAsync(elicit, Form(report), _timeout, _fastestPerson, cancellationToken).ConfigureAwait(false);
+        if (outcome != ClientForm.Answered)
         {
-            limit.CancelAfter(_timeout);
-            // WaitAsync also ends the wait if the client never answers and ignores cancellation.
-            try { result = await elicit(Form(report), limit.Token).AsTask().WaitAsync(limit.Token).ConfigureAwait(false); }
-            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-            {
-                _formsFail = true;
-                return ("form_timed_out", report);
-            }
-            catch (McpException)
-            {
-                _formsFail = true;
-                return ("form_auto_refused", report);
-            }
+            _formsFail |= outcome is ClientForm.TimedOut or ClientForm.AutoRefused;
+            return (outcome, report);
         }
-        if (!result.IsAccepted)
-        {
-            // Some clients say they show forms, then refuse them without asking anyone. That is not the user's "no".
-            if (Stopwatch.GetElapsedTime(start) < _fastestPerson)
-            {
-                _formsFail = true;
-                return ("form_auto_refused", report);
-            }
-            return (result.Action == "decline" ? "form_declined" : "form_dismissed", report);
-        }
-        string? category = Answer(result, "category");
-        if (Answer(result, "answer") != Send)
+        string? category = Answer(result!, "category");
+        if (Answer(result!, "answer") != Send)
             return ("form_declined", ProblemCategories.All.FirstOrDefault(c => c.Code == category) is { Code: not null } chosen ? report with { Category = chosen.Category } : report);
         if (category is not null) report = report with { Category = ProblemCategories.Parse(category) };
-        if (Answer(result, "problem") is { } problem) report = report with { Problem = problem };
+        if (Answer(result!, "problem") is { } problem) report = report with { Problem = problem };
         return ("form_approved", report);
     }
 

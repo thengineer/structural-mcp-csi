@@ -18,6 +18,7 @@ builder.Logging.AddConsole(options => options.LogToStandardErrorThreshold = LogL
 builder.Services.AddSingleton<CsiSessions>();
 builder.Services.AddSingleton<TableCatalog>();
 builder.Services.AddSingleton<ReportConfirmation>();
+builder.Services.AddSingleton<ChangeApproval>();
 builder.Services.AddSingleton(TelemetryOptions.FromEnvironment());
 builder.Services.AddSingleton(_ => new HttpClient(new SocketsHttpHandler
 {

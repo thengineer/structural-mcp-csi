@@ -4,24 +4,47 @@ using System.Text.RegularExpressions;
 namespace CsiMcp;
 
 /// <summary>
-/// Compares a table read back after an import with what was submitted. A difference is accepted only
-/// if it is one of the few kinds CSI is known to make without changing the meaning; accepted ones are
-/// still reported. Everything else is a mismatch, above all a value nobody edited: an ETABS release
-/// once converted units in one direction only, so 2.5 kip/in came back as 2500 kip/in.
+/// Compares a table read back after an import with what was submitted. Only rounding passes. Changes CSI
+/// is known to make are told apart from all others, but the user has to approve both. Values nobody
+/// edited count too: an ETABS release once converted units in one direction only, so 2.5 kip/in came
+/// back as 2500 kip/in.
 /// </summary>
 internal static partial class ReadBack
 {
-    internal const string FilledIn = "filled in by CSI", SameSixDigits = "same first six digits",
+    internal const string FilledIn = "filled in by CSI", Rounding = "rounded",
         Recalculated = "recalculated by CSI from the values in this row", NewLabel = "assigned anew by CSI",
+        UnitError = "possibly a unit conversion error",
         Untouched = "the edit did not change this value", NotTaken = "CSI did not take the edited value",
         OrderChanged = "rows came back in another order";
 
     // Membership lists: which rows there are matters, not their order. CSI sorts them.
     private static readonly HashSet<string> OrderFree = new(StringComparer.Ordinal) { "Group Assignments", "Groups 2 - Assignments" };
 
-    internal sealed record Result(CellDifference[] Accepted, CellDifference[] Mismatches, string[] MissingRows,
+    private enum Difference { Rounded, Known, Changed }
+
+    /// <summary>What an approval of a known change covers: a recalculated field, or new labels or filled-in cells in general.</summary>
+    internal static string KindOf(CellDifference known) => known.Note == Recalculated ? $"{known.Field} {known.Note}" : known.Note;
+
+    internal sealed record Result(CellDifference[] Rounded, CellDifference[] Known, CellDifference[] Mismatches, string[] MissingRows,
         string[] KeptRows, string[] AddedRows, bool OrderDiffers)
     {
+        /// <summary>
+        /// Adds what is still open from an earlier import. A correction that leaves a changed value alone submits
+        /// that value itself and would verify, so <paramref name="original"/> compares with the first import.
+        /// </summary>
+        internal Result With(Result original, Result open)
+        {
+            CellDifference[] Still(Func<Result, CellDifference[]> cells)
+            {
+                var before = cells(open).Select(c => (c.Row, c.Field, c.ReadBack)).ToHashSet();
+                var now = Mismatches.Concat(Known).Select(c => (c.Row, c.Field)).ToHashSet();
+                return [.. cells(this), .. cells(original).Where(c => before.Contains((c.Row, c.Field, c.ReadBack)) && !now.Contains((c.Row, c.Field)))];
+            }
+            string[] Rows(Func<Result, string[]> rows) => [.. rows(this).Union(rows(original).Intersect(rows(open)))];
+            return new(Rounded, Still(r => r.Known), Still(r => r.Mismatches), Rows(r => r.MissingRows), Rows(r => r.KeptRows), Rows(r => r.AddedRows),
+                OrderDiffers || original.OrderDiffers && open.OrderDiffers);
+        }
+
         /// <summary>Every submitted row is in the model with its values. CSI may have kept or added other rows.</summary>
         internal bool SubmittedRowsPresent => Mismatches.Length == 0 && MissingRows.Length == 0 && !OrderDiffers;
         internal bool Verified => SubmittedRowsPresent && KeptRows.Length == 0 && AddedRows.Length == 0;
@@ -30,19 +53,20 @@ internal static partial class ReadBack
     internal static Result Compare(string tableKey, TableData before, TableData submitted, TableData actual, TableField[] fields)
     {
         if (!submitted.FieldKeys.SequenceEqual(actual.FieldKeys) || !before.FieldKeys.SequenceEqual(actual.FieldKeys))
-            return new([], [new("(all rows)", "(columns)", null, string.Join(", ", submitted.FieldKeys), string.Join(", ", actual.FieldKeys), "the table has other columns")], [], [], [], false);
+            return new([], [], [new("(all rows)", "(columns)", null, string.Join(", ", submitted.FieldKeys), string.Join(", ", actual.FieldKeys), "the table has other columns")], [], [], [], false);
         var table = new Comparison(submitted.FieldKeys, fields);
         Row[] sent = Row.Of(submitted), back = Row.Of(actual), old = Row.Of(before);
         // The rows as they were exported, to tell an edited cell from one nobody touched.
         var origin = Pair(table, sent, old, (_, _) => false).Pairs;
-        var (pairs, unmatched) = Pair(table, sent, back, (row, other) => table.Differences(origin.GetValueOrDefault(row), row, other).All(d => d.Accepted));
+        var (pairs, unmatched) = Pair(table, sent, back, (row, other) => table.Differences(origin.GetValueOrDefault(row), row, other).All(d => d.Kind != Difference.Changed));
 
-        var accepted = new List<CellDifference>();
+        var rounded = new List<CellDifference>();
+        var known = new List<CellDifference>();
         var mismatches = new List<CellDifference>();
         foreach (var row in sent)
             if (pairs.TryGetValue(row, out var other))
-                foreach (var (difference, ok) in table.Differences(origin.GetValueOrDefault(row), row, other))
-                    (ok ? accepted : mismatches).Add(difference);
+                foreach (var (difference, kind) in table.Differences(origin.GetValueOrDefault(row), row, other))
+                    (kind switch { Difference.Rounded => rounded, Difference.Known => known, _ => mismatches }).Add(difference);
 
         // Rows CSI left as they were are kept; rows with a new name are its own. A row that existed before
         // and came back with other values is neither: CSI changed something nobody submitted.
@@ -53,7 +77,7 @@ internal static partial class ReadBack
         foreach (var row in unmatched)
         {
             if (!leftOut.TryGetValue(row, out var earlier)) added.Add(table.Label(row));
-            else if (table.Differences(earlier, earlier, row).Where(d => !d.Accepted).Select(d => d.Difference).ToArray() is { Length: > 0 } changed) mismatches.AddRange(changed);
+            else if (table.Differences(earlier, earlier, row).Where(d => d.Kind == Difference.Changed).Select(d => d.Cell).ToArray() is { Length: > 0 } changed) mismatches.AddRange(changed);
             else kept.Add(table.Label(row));
         }
 
@@ -66,7 +90,7 @@ internal static partial class ReadBack
                 moved |= other.Index < last;
                 last = other.Index;
             }
-        return new(accepted.ToArray(), mismatches.ToArray(), sent.Where(row => !pairs.ContainsKey(row)).Select(table.Label).ToArray(),
+        return new(rounded.ToArray(), known.ToArray(), mismatches.ToArray(), sent.Where(row => !pairs.ContainsKey(row)).Select(table.Label).ToArray(),
             kept.ToArray(), added.ToArray(), orderMatters && moved);
     }
 
@@ -164,7 +188,7 @@ internal static partial class ReadBack
         }
 
         /// <param name="before">The row as exported, or null for a row the edit added.</param>
-        internal IEnumerable<(CellDifference Difference, bool Accepted)> Differences(Row? before, Row sent, Row back)
+        internal IEnumerable<(CellDifference Cell, Difference Kind)> Differences(Row? before, Row sent, Row back)
         {
             bool edited = before is null || !Same(before, sent);
             for (int i = 0; i < keys.Length; i++)
@@ -175,22 +199,24 @@ internal static partial class ReadBack
                 string? reason =
                     // An emptied cell that has its old value again was not taken.
                     left.Length == 0 ? edited && !(touched && before is not null) ? FilledIn : null
-                    : SixDigits(left, right, _kinds[i]) ? SameSixDigits
+                    : Rounded(left, right, _kinds[i]) ? Rounding
                     : touched ? null
                     : keys[i] is "GUID" or "Color" && right.Length > 0 ? NewLabel
-                    : edited && Follows(keys[i], before!, sent, back) ? Recalculated : null;
+                    : Follows(keys[i], edited, before!, sent, back) ? Recalculated : null;
                 string note = reason ?? (touched ? NotTaken : Untouched) + Factor(left, right);
-                yield return (new(Label(sent), keys[i], _units[i], left, right, note), reason is not null);
+                yield return (new(Label(sent), keys[i], _units[i], left, right, note),
+                    reason is null ? Difference.Changed : reason == Rounding ? Difference.Rounded : Difference.Known);
             }
         }
 
         /// <summary>Values CSI derives from others in the row. Checked by calculation, not taken on trust.</summary>
-        private bool Follows(string key, Row before, Row sent, Row back)
+        private bool Follows(string key, bool edited, Row before, Row sent, Row back)
         {
             double? Value(Row row, string column) => Array.IndexOf(keys, column) is >= 0 and var i && Number(row.Cells[i]) is { } value ? value : null;
             return key switch
             {
-                "G12" => Close(Value(back, "G12"), Value(sent, "E1") / (2 * (1 + Value(sent, "U12")))),
+                "G12" => edited && Close(Value(back, "G12"), Value(sent, "E1") / (2 * (1 + Value(sent, "U12")))),
+                // ETABS 23 also recalculates it in rows nobody edited, which changes the eighth digit.
                 "UnitMass" => Close(Value(back, "UnitMass"), Value(before, "UnitMass") / Value(before, "UnitWeight") * Value(sent, "UnitWeight")),
                 _ => false
             };
@@ -201,7 +227,20 @@ internal static partial class ReadBack
     private static bool SameValue(string left, string right, Kind kind) =>
         left == right || Comparable(left, right, kind) && Agree(Number(left), Number(right), 1e-12);
 
-    private static bool SixDigits(string left, string right, Kind kind) => Comparable(left, right, kind) && Close(Number(left), Number(right));
+    /// <summary>
+    /// One number is the other one rounded, whichever was written shorter. At least six digits have to agree:
+    /// 0.354 rounds to 0.35 and 3.4 to 3, but those are other values.
+    /// </summary>
+    private static bool Rounded(string left, string right, Kind kind)
+    {
+        if (!Comparable(left, right, kind) || Number(left) is not { } a || Number(right) is not { } b || a == 0 || b == 0) return false;
+        int digits = Digits(left), other = Digits(right);
+        double shorter = Math.Abs(digits <= other ? a : b);
+        double lastPlace = Math.Pow(10, Math.Floor(Math.Log10(shorter)) + 1 - Math.Max(6, Math.Min(digits, other)));
+        return Math.Abs(a - b) <= lastPlace / 2 * (1 + 1e-6);
+    }
+
+    private static int Digits(string number) => number.Split('e', 'E')[0].Where(char.IsAsciiDigit).SkipWhile(c => c == '0').Count();
 
     // 001 and 1 are two labels, and so are 1.10 and 1.1. A column without units may hold factors or labels, so only decimals count as numbers there.
     private static bool Comparable(string left, string right, Kind kind) => kind == Kind.Measured || kind == Kind.Unknown && (left.Contains('.') || right.Contains('.'));
@@ -222,7 +261,7 @@ internal static partial class ReadBack
         double factor = Math.Abs(b / a);
         foreach (double unit in new[] { 10, 100, 1000, 1e6, 12, 144, 1728, 25.4, 304.8, 0.3048, 0.0254, 4.4482216, 4448.2216, 6.8947573, 47.880259, 0.45359237, 9.80665, 386.0886 })
             if (Close(factor, unit) || Close(factor, 1 / unit))
-                return string.Create(CultureInfo.InvariantCulture, $"; it is {(b / a):G6} times the submitted value, possibly a unit conversion error");
+                return string.Create(CultureInfo.InvariantCulture, $"; it is {(b / a):G6} times the submitted value, {UnitError}");
         return "";
     }
 }

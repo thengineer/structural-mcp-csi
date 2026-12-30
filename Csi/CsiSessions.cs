@@ -297,6 +297,22 @@ public sealed class CsiSessions : IDisposable
         return Recorded(session, action);
     }, cancellationToken);
 
+    /// <summary>What the user can approve in this session, or null.</summary>
+    internal Task<OpenDifferences?> ToApproveAsync(Guid sessionId, CancellationToken cancellationToken) => _sta.InvokeAsync(() =>
+    {
+        var session = GetLive(sessionId);
+        RecordState(session);
+        return session.ToApprove();
+    }, cancellationToken);
+
+    internal Task<bool> ApproveAsync(Guid sessionId, OpenDifferences approved, string how) => _sta.InvokeAsync(() =>
+    {
+        var session = GetLive(sessionId);
+        session.CheckModelPath();
+        try { return session.Approve(approved, how); }
+        finally { RecordState(session); }
+    }, CancellationToken.None);
+
     internal Task<AnalysisRunResult> RefreshAnalysisAsync(Guid sessionId, CancellationToken cancellationToken) =>
         _sta.InvokeAsync(() => Recorded(GetLive(sessionId), session => session.RefreshAnalysis()), cancellationToken);
 
