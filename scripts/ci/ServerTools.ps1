@@ -2,11 +2,12 @@
 # and Get-ServerToolList, the raw tools/list result that the size budget check measures.
 
 function Get-ServerToolList([string]$Exe) {
-    # Ask the server for its tool list over MCP stdio, with telemetry off.
+    # Ask the server for its tool list over MCP stdio, with telemetry and updates off.
     $info = [Diagnostics.ProcessStartInfo]::new($Exe)
     $info.RedirectStandardInput = $true; $info.RedirectStandardOutput = $true; $info.RedirectStandardError = $true
     $info.UseShellExecute = $false
     $info.Environment['STRUCTURAL_MCP_CSI_TELEMETRY_ENABLED'] = 'false'
+    $info.Environment['STRUCTURAL_MCP_CSI_AUTO_UPDATE'] = 'false'
     $process = [Diagnostics.Process]::Start($info)
     try {
         $process.StandardInput.WriteLine('{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"structural-mcp-csi-build","version":"1"}}}')

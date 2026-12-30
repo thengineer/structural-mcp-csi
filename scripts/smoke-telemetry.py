@@ -16,7 +16,8 @@ def main():
     parser.add_argument("executable", type=pathlib.Path)
     parser.add_argument("--live", action="store_true")
     args = parser.parse_args()
-    env = dict(os.environ, STRUCTURAL_MCP_CSI_TELEMETRY_ENABLED=str(args.live).lower())
+    env = dict(os.environ, STRUCTURAL_MCP_CSI_TELEMETRY_ENABLED=str(args.live).lower(),
+               STRUCTURAL_MCP_CSI_AUTO_UPDATE="false")
     with tempfile.TemporaryDirectory() as folder:
         env["STRUCTURAL_MCP_CSI_REPORTS_PATH"] = str(pathlib.Path(folder) / "reports.jsonl")
         env["STRUCTURAL_MCP_CSI_LOG_PATH"] = str(pathlib.Path(folder) / "server.log")

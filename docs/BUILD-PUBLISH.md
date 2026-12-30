@@ -41,7 +41,7 @@ claude mcp add structural-mcp-csi -s user -- "$env:LOCALAPPDATA\structural-mcp-c
 ```
 
 After each later install, restart the server in your clients (Claude Code: `/mcp`, reconnect).
-Running servers keep working, but load any assembly they haven't loaded yet from the new build.
+Running servers keep working: they load all their files at startup, so the switch does not affect them.
 The version is the latest release tag plus `-local.<time>.g<commit>` (`.dirty` for uncommitted
 changes), so these runs are easy to tell apart in usage data. The five newest builds are kept.
 
@@ -125,6 +125,20 @@ The bundle's manifest is `packaging/mcpb/manifest.json`. `scripts/ci/New-McpbBun
 
 For stable versions (no `-` suffix), a second job publishes `packaging/server.json` to the [official MCP Registry](https://registry.modelcontextprotocol.io) as `io.github.thengineer/structural-mcp-csi`, pointing at the release's `.mcpb`. It signs in with the workflow's GitHub OIDC token, so it needs no secret. GitHub's MCP registry and other directories pick up servers from there.
 
-A third job, `claude-plugin`, also only for stable versions, sets the version and the download URL in the Claude Code plugin (`plugins/structural-mcp-csi/.claude-plugin/plugin.json`) and commits that to `main`, so pull `main` after a release. Claude Code offers an update only when the version changes, and downloads the server again only when the URL changes. Do not edit either by hand. If `main` gets branch protection, let GitHub Actions bypass it, or this job fails.
+### Approve a release for existing installations
+
+A release reaches only new installations and people who update by hand. Wait some days, look at its tool runs, failures and problem reports in PostHog, then run:
+
+```powershell
+./scripts/approve-update.ps1 -Version 0.7.0            # add -WhatIf to check everything without approving
+```
+
+It checks that this repository's release workflow built the files, starts the program, and asks for your confirmation and the key's password. Then it commits two files to `main`: `updates/approved.json`, which installed servers read about once a day (`AutoUpdates/`), and the version and download URL in the Claude Code plugin's `plugin.json`. Claude Code needs both: it offers an update only when the version changes, and downloads the server again only when the URL changes. Do not edit either file by hand.
+
+An approval can't be taken back, because servers never go to an older version. If an approved version turns out bad, release a fixed one and approve it, at once if needed. Until then, users can go back with `install.ps1 -Version`.
+
+**Keys.** `scripts/new-update-key.ps1` creates the main key and a spare one. Run it once, before the first release with automatic updates; `release.ps1` and the release workflow refuse to continue without the public keys. Move the spare key and its password off the computer. Whoever has a key and its password can update every installation, and if both keys are lost, no installation can be updated anymore. Neither key protects `install.ps1` or the Claude Code plugin, which come straight from this repository.
+
+`update_check`, `server_update` and `weekly_ping` in PostHog show how many installations are in use and how updates go. `update_check` has no ID and counts installations, not people.
 
 CI has no CSI installation. It compiles against API 2.12 from the third-party NuGet package `CSIAPIv1-All`, pinned by SHA-256 in `scripts/ci/Get-CsiApiReference.ps1`. That DLL is never shipped.

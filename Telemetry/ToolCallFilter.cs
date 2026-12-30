@@ -26,6 +26,8 @@ internal static class ToolCallFilter
         {
             var result = await next(context, token);
             outcome = result.IsError == true ? ToolOutcome.Error : ToolOutcome.Success;
+            if (outcome == ToolOutcome.Success && context.Services?.GetService<UpdateNotice>()?.Take() is { } update)
+                result.Content = [.. result.Content, new TextContentBlock { Text = update }];
             return result;
         }
         catch (OperationCanceledException)
