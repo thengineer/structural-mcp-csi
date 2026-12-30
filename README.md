@@ -108,7 +108,11 @@ Every workflow reveals something new: a place where an agent gets stuck, or a li
 
 ## You approve what ETABS and SAP2000 change
 
-ETABS and SAP2000 sometimes store something else than they were told: they recalculate a value, ignore an edit, or add rows. After every table edit, the server compares the whole table with what was submitted and shows you each difference beyond rounding. Until you approve, it does not edit further, run an analysis, or save the model. If your AI client cannot show forms, the assistant asks you in the chat.
+ETABS and SAP2000 sometimes store something else than they were told. After every table edit, the server compares the whole table with what was submitted:
+
+- **Rounding** is accepted.
+- **Minor changes**, such as a unit mass adjusted to the unit weight, are reported to the assistant, and work continues.
+- **Major changes**, such as an ignored edit or a possible unit error, need your approval. Until then the server does not edit further, run an analysis or a design, or save the model. If your AI client cannot show forms, the assistant asks you in the chat.
 
 This does not replace your own check of the model and its results.
 

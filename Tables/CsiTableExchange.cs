@@ -160,7 +160,6 @@ internal static class CsiTableExchange
         // After commit begins, finish read-back even if the client cancels. The
         // model may already be changed and its actual outcome must be recorded.
         bool outcomeKnown = false;
-        bool NeedsApproval(ReadBack.Result check) => !check.Verified || check.Known.Any(cell => !session.KindApproved(ReadBack.KindOf(cell)));
         string firstMismatch = "";
         var open = new List<OpenTable>();
         try
@@ -189,7 +188,7 @@ internal static class CsiTableExchange
                     var check = ReadBack.Compare(item.Key, item.Before, item.Data, actual, item.Fields);
                     var first = earlier.FirstOrDefault(t => t.Key == item.Key);
                     if (first is not null) check = check.With(ReadBack.Compare(item.Key, first.Before, first.Submitted, actual, item.Fields), first.Check);
-                    if (NeedsApproval(check))
+                    if (!check.SubmittedRowsPresent)
                         open.Add(first is null ? new(item.Key, item.Before, item.Data, item.Fields, check) : first with { Check = check });
                     foreach (var cell in check.Rounded.Concat(check.Known)) logFile.WriteLine($"'{item.Key}': {Line(cell)}");
                     foreach (var cell in check.Mismatches) logFile.WriteLine($"'{item.Key}': MISMATCH {Line(cell)}");
@@ -241,7 +240,7 @@ internal static class CsiTableExchange
                 try
                 {
                     var check = ReadBack.Compare(table.Key, table.Before, table.Submitted, ExportFromCsi(session, table.Key, table.Fields, true, out _), table.Fields);
-                    if (NeedsApproval(check)) open.Add(table with { Check = check });
+                    if (!check.SubmittedRowsPresent) open.Add(table with { Check = check });
                 }
                 catch (Exception ex)
                 {
@@ -249,12 +248,12 @@ internal static class CsiTableExchange
                     logFile.WriteLine($"Read-back failed for '{table.Key}': {ex.Message}");
                 }
             }
-            // The outcome is known once CSI reports no error and every table could be read back. Differences are then for the user to judge.
+            // The outcome is known once CSI reports no error and every table could be read back. Major differences are then for the user to judge.
             outcomeKnown = allRead && code == 0 && fatal == 0 && errors == 0;
             ApprovalResult? approval = null;
             if (outcomeKnown && open.Count > 0)
             {
-                var question = OpenDifferences.InTables(session.Product, open.ToArray(), session.KindApproved, logPath);
+                var question = OpenDifferences.InTables(session.Product, open.ToArray(), logPath);
                 session.AwaitApproval(question);
                 approval = new("open", question.Question);
             }
@@ -387,9 +386,9 @@ internal static class CsiTableExchange
     private static string Line(CellDifference cell) =>
         $"{cell.Row}, {cell.Field}{(cell.Units is null ? "" : $" [{cell.Units}]")}: submitted '{cell.Submitted}', read back '{cell.ReadBack}' ({cell.Note})";
 
-    // One example for each column and reason: a new row alone can have thirty filled-in cells.
+    // Every value CSI chose, once per column. New colors and IDs differ in each row, so one example is enough.
     private static TableAdjustments Shown(string key, CellDifference[] cells) =>
-        new(key, cells.Length, cells.GroupBy(cell => (cell.Field, cell.Note)).Select(g => g.First()).Take(ShownCells).ToArray());
+        new(key, cells.Length, cells.GroupBy(cell => (cell.Field, cell.Note, cell.Field is "GUID" or "Color" ? "" : cell.ReadBack)).Select(g => g.First()).Take(2 * ShownCells).ToArray());
 
     private static string[] Capped(string[] items, int limit, string where) =>
         items.Length <= limit ? items : [.. items.Take(limit), $"and {items.Length - limit} more{where}"];

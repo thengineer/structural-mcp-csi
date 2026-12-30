@@ -93,7 +93,6 @@ internal sealed class CsiSession(cOAPI application, Installation installation, s
             IntegrityDetail = null;
             Open = null;
             _saveApproved = false;
-            _approvedKinds.Clear();
         }
         catch (Exception ex)
         {
@@ -125,11 +124,8 @@ internal sealed class CsiSession(cOAPI application, Installation installation, s
 
     /// <summary>What CSI did differently and the user has not approved. Set only while <see cref="ModelIntegrity.NeedsApproval"/>.</summary>
     internal OpenDifferences? Open { get; private set; }
-    private readonly HashSet<string> _approvedKinds = new(StringComparer.Ordinal);
     private bool _saveApproved;
     private OpenDifferences? _saveQuestion;
-
-    internal bool KindApproved(string kind) => _approvedKinds.Contains(kind);
 
     internal void AwaitApproval(OpenDifferences open)
     {
@@ -152,7 +148,6 @@ internal sealed class CsiSession(cOAPI application, Installation installation, s
     {
         if (!ReferenceEquals(approved, ToApprove())) return false;
         if (Integrity == ModelIntegrity.Uncertain) return _saveApproved = true;
-        _approvedKinds.UnionWith(approved.Kinds);
         Open = null;
         Integrity = ModelIntegrity.Modified;
         IntegrityDetail = null;

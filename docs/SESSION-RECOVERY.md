@@ -16,7 +16,7 @@ Cancelled table exports can leave already completed CSVs in their destination fo
 | --- | --- |
 | `Ready` | No modification has been recorded since opening or creating the model. |
 | `Modified` | A session operation applied changes without detecting an integrity issue. This is not a disk-dirty flag: CSI analysis can save automatically. |
-| `NeedsApproval` | CSI did something else than a table import asked for, and the user has not approved it yet. See below. |
+| `NeedsApproval` | CSI made a major change that a table import did not ask for, and the user has not approved it yet. See below. |
 | `Uncertain` | A mutation, read-back, rollback, or settings restoration failed and the resulting state could not be established. |
 
 `isStale` on `list_sessions` identifies an exited owned process. Close a stale
@@ -33,17 +33,14 @@ available, except operations that need to change settings or stage table edits.
 ## Approving what CSI did differently
 
 After a table import, the server reads every imported table back and compares all of its
-values with what was submitted, including those nobody edited. Only two things pass
-without a question, and are written to the import log: the same number written differently
-(`1.20` and `1.2`), and rounding that leaves at least six digits.
+values with what was submitted, including those nobody edited. Each difference has one of
+three levels:
 
-Everything else needs the user's approval:
-
-| Difference | Reported in | Asked |
+| Level | Differences | What happens |
 | --- | --- | --- |
-| Values CSI is known to change: shear modulus and unit mass that agree with the other values in the row, new colors and internal IDs, filled-in empty cells | `knownChanges` | Once per kind and session; always reported |
-| Any other changed value, missing rows, another row order | `mismatches` | Every time |
-| Rows CSI kept although they were deleted, or added on its own | `tablesWithDifferences` | Every time |
+| Numerics | The same number written differently (`1.20` and `1.2`), rounding that keeps at least six digits | Accepted. Rounding is written to the import log |
+| Minor | Shear modulus and unit mass that agree with the other values in the row, new colors and internal IDs, filled-in empty cells (`knownChanges`); rows CSI kept because they are in use, or added on its own (`tablesWithDifferences`) | Flagged with the values. Tell the user and judge whether it matters. The session stays usable |
+| Major | Any other changed value, a possible unit error, an ignored edit, missing rows, another row order (`mismatches`) | The user has to approve |
 
 `approval` in the result says where this stands. Where the client can show forms, the
 server asks the user directly. Otherwise it returns the question: show it word for word

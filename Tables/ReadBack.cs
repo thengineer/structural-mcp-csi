@@ -4,8 +4,8 @@ using System.Text.RegularExpressions;
 namespace CsiMcp;
 
 /// <summary>
-/// Compares a table read back after an import with what was submitted. Only rounding passes. Changes CSI
-/// is known to make are told apart from all others, but the user has to approve both. Values nobody
+/// Compares a table read back after an import with what was submitted. Rounding passes. Minor
+/// changes CSI is known to make are flagged; the user has to approve every other one. Values nobody
 /// edited count too: an ETABS release once converted units in one direction only, so 2.5 kip/in came
 /// back as 2500 kip/in.
 /// </summary>
@@ -22,27 +22,23 @@ internal static partial class ReadBack
 
     private enum Difference { Rounded, Known, Changed }
 
-    /// <summary>What an approval of a known change covers: a recalculated field, or new labels or filled-in cells in general.</summary>
-    internal static string KindOf(CellDifference known) => known.Note == Recalculated ? $"{known.Field} {known.Note}" : known.Note;
-
     internal sealed record Result(CellDifference[] Rounded, CellDifference[] Known, CellDifference[] Mismatches, string[] MissingRows,
         string[] KeptRows, string[] AddedRows, bool OrderDiffers)
     {
         /// <summary>
-        /// Adds what is still open from an earlier import. A correction that leaves a changed value alone submits
+        /// Adds what still needs approval from an earlier import. A correction that leaves a changed value alone submits
         /// that value itself and would verify, so <paramref name="original"/> compares with the first import.
         /// </summary>
         internal Result With(Result original, Result open)
         {
-            CellDifference[] Still(Func<Result, CellDifference[]> cells)
+            var before = open.Mismatches.Select(c => (c.Row, c.Field, c.ReadBack)).ToHashSet();
+            var now = Mismatches.Select(c => (c.Row, c.Field)).ToHashSet();
+            return this with
             {
-                var before = cells(open).Select(c => (c.Row, c.Field, c.ReadBack)).ToHashSet();
-                var now = Mismatches.Concat(Known).Select(c => (c.Row, c.Field)).ToHashSet();
-                return [.. cells(this), .. cells(original).Where(c => before.Contains((c.Row, c.Field, c.ReadBack)) && !now.Contains((c.Row, c.Field)))];
-            }
-            string[] Rows(Func<Result, string[]> rows) => [.. rows(this).Union(rows(original).Intersect(rows(open)))];
-            return new(Rounded, Still(r => r.Known), Still(r => r.Mismatches), Rows(r => r.MissingRows), Rows(r => r.KeptRows), Rows(r => r.AddedRows),
-                OrderDiffers || original.OrderDiffers && open.OrderDiffers);
+                Mismatches = [.. Mismatches, .. original.Mismatches.Where(c => before.Contains((c.Row, c.Field, c.ReadBack)) && !now.Contains((c.Row, c.Field)))],
+                MissingRows = [.. MissingRows.Union(original.MissingRows.Intersect(open.MissingRows))],
+                OrderDiffers = OrderDiffers || original.OrderDiffers && open.OrderDiffers
+            };
         }
 
         /// <summary>Every submitted row is in the model with its values. CSI may have kept or added other rows.</summary>

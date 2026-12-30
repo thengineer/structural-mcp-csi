@@ -434,8 +434,7 @@ def table_edit_round_trip(s):
         writer.writerows(rows + [added])
     result = s.call("apply_database", sessionId=session, directory=directory, tableKeys=[table])
     check(result["fatalErrors"] == 0 and result["errors"] == 0, f"Import errors: {result}")
-    check(table in result["verifiedTableKeys"], f"Import not verified: {result}")
-    settle(s, session, result)
+    check(table in result["verifiedTableKeys"] and not result.get("approval"), f"Import not verified: {result}")
     _, _, after = s.read_table(session, table)
     check(any(row[name] == "IT_LIVE" for row in after), "IT_LIVE missing after import")
 
@@ -486,18 +485,12 @@ def rows_csi_keeps(s):
     check(all(any(label in text for text in warnings) for label in kept), f"No warning names {kept}: {warnings}")
     _, _, after = s.read_table(session, table)
     check({row[name] for row in after} == {rows[0][name]} | kept | set(differences[0]["rowsAddedByCsi"]), f"Read-back: {after}")
-    check(integrity(s, session) == "NeedsApproval", "Kept rows did not need approval")
-    approve(s, session, result)
+    check(not result.get("approval") and integrity(s, session) == "Modified", f"Kept rows need no approval: {result}")
     s.close(session, saveChanges=False)
 
 
 def integrity(s, session):
     return next(i for i in s.server.tool("list_sessions") if i["sessionId"] == session)["integrity"]
-
-
-def settle(s, session, result):
-    if result.get("approval"):
-        approve(s, session, result)
 
 
 def approve(s, session, result):
@@ -557,17 +550,13 @@ def ordinary_edits_verify(s):
         if result["unverifiedTableKeys"] or result.get("mismatches") or etabs and table not in result["verifiedTableKeys"]:
             log = pathlib.Path(result["importLogPath"]).read_text(encoding="utf-8", errors="replace")
             raise CheckFailed(f"{label}: {integrity(s, session)}, {result.get('mismatches')}, errors {result['errors']}: {log[-1500:]}")
-        asked = "approval" in result and result["approval"] is not None
-        print(f"      {label}: {'asked: ' + result['approval']['message'].split('did not store', 1)[-1] if asked else 'nothing to approve'}")
-        if asked:
-            approve(s, session, result)
-        check(integrity(s, session) == "Modified", f"{label}: session is {integrity(s, session)}")
+        flagged = [f"{c['row']} {c['field']}: {c['submitted']!r} -> {c['readBack']!r}" for t in result.get("knownChanges") or [] for c in t["examples"]]
+        print(f"      {label}: flagged {flagged or 'nothing'}")
+        check(not result.get("approval") and integrity(s, session) == "Modified", f"{label} needs approval: {result.get('approval')}")
         return result
 
     materials = "Material Properties - Basic Mechanical Properties" if etabs else "Material Properties 02 - Basic Mechanical Properties"
     verified("unedited materials", materials, lambda rows: None)
-    again = verified("unedited materials again", materials, lambda rows: None)
-    check(not again.get("approval"), f"Asked twice about the same known change: {again}")
     verified("elastic modulus", materials, lambda rows: rows[0].update(E1="5000"))
     result = verified("unit weight", materials, lambda rows: rows[0].update(UnitWeight="0.0001"))
     # ETABS derives the mass from the weight; SAP2000 keeps the two apart.
@@ -606,6 +595,7 @@ def ordinary_edits_verify(s):
                 raise CheckFailed(f"{tool} ran without approval")
             except ToolError as error:
                 check("approval_required" in str(error), f"{tool}: {error}")
+        approve(s, session, result)
     s.close(session, saveChanges=False)
 
 
@@ -665,7 +655,7 @@ def results_by_case_and_combination(s):
     append_row(path, {key: dead if value is None else value for key, value in s.profile["combo_row"].items()})
     result = s.call("apply_database", sessionId=session, directory=directory, tableKeys=[table])
     check(result["fatalErrors"] == 0 and result["errors"] == 0, f"Import errors: {result}")
-    settle(s, session, result)
+    check(not result.get("approval"), f"Ordinary edit needs approval: {result}")
     selections = s.call("list_result_selections", sessionId=session)
     check("IT-COMBO" in selections["combos"], f"IT-COMBO missing from {selections['combos']}")
     run = s.call("run_analysis", sessionId=session)

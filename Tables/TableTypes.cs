@@ -25,7 +25,7 @@ public sealed record ApprovalResult(string Status, string Message);
 public sealed record CellDifference(string Row, string Field, string? Units, string Submitted, string ReadBack, string Note);
 /// <summary>What does not match in a table. The import log lists every cell.</summary>
 public sealed record TableMismatch(string TableKey, int CellCount, CellDifference[] Cells, string[]? MissingRows = null, string? RowOrder = null);
-/// <summary>Changes CSI is known to make on its own, one example per column and reason. The import log lists every cell.</summary>
+/// <summary>Minor changes CSI is known to make on its own: each value it chose, once per column. The import log lists every cell.</summary>
 public sealed record TableAdjustments(string TableKey, int CellCount, CellDifference[] Examples);
 /// <summary>A table that holds every submitted row plus rows CSI kept or added on its own.</summary>
 public sealed record TableDifference(string TableKey, string[] RowsKeptByCsi, string[] RowsAddedByCsi);

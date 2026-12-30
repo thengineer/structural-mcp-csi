@@ -25,7 +25,7 @@ public class TableExchangeTests : IDisposable
     private Action? _afterApply;
     private int _importErrors;
     private string _importLog = "";
-    private string _units = "";
+    private string _units = "", _field = "Name";
 
     public TableExchangeTests()
     {
@@ -67,7 +67,7 @@ public class TableExchangeTests : IDisposable
     private int Fields(string key, ref int version, ref int count, ref string[] keys, ref string[] names,
         ref string[] descriptions, ref string[] units, ref bool[] editable)
     {
-        version = 1; count = 1; keys = ["Name"]; names = ["Name"]; descriptions = [""]; units = [_units]; editable = [true];
+        version = 1; count = 1; keys = [_field]; names = [_field]; descriptions = [""]; units = [_units]; editable = [true];
         return 0;
     }
 
@@ -75,7 +75,7 @@ public class TableExchangeTests : IDisposable
     {
         Assert.Equal("\t", separator);
         version = 1;
-        File.WriteAllText(path, "Name\r\n" + _live[key] + "\r\n");
+        File.WriteAllText(path, _field + "\r\n" + _live[key] + "\r\n");
         return 0;
     }
 
@@ -198,6 +198,23 @@ public class TableExchangeTests : IDisposable
     }
 
     [Fact]
+    public void AMinorChangeIsFlaggedWithBothValuesAndTheSessionStaysUsable()
+    {
+        _field = "Color";
+        _units = "-"; // so the only column is not taken for the row's name
+        _live["First"] = "Red";
+        CsiTableExchange.ReadDatabase(_session, _folder.FullName, ["First"], TableReadMode.ForEditing);
+        _afterApply = () => _live["First"] = "Blue";
+        var result = CsiTableExchange.ApplyDatabase(_session, _folder.FullName, ["First"]);
+        var change = Assert.Single(Assert.Single(result.KnownChanges!).Examples);
+        Assert.Equal(("Red", "Blue", ReadBack.NewLabel), (change.Submitted, change.ReadBack, change.Note));
+        Assert.Null(result.Approval);
+        Assert.Null(result.Mismatches);
+        Assert.Equal(ModelIntegrity.Modified, _session.Integrity);
+        _session.RequireEditAccess();
+    }
+
+    [Fact]
     public void AnApprovalCoversOnlyTheDifferencesItWasGivenFor()
     {
         string log = ApplyWithUnitError().ImportLogPath;
@@ -249,7 +266,7 @@ public class TableExchangeTests : IDisposable
     }
 
     [Fact]
-    public void RowsCsiKeptOrAddedNeedApproval()
+    public void RowsCsiKeptOrAddedAreFlaggedAndTheSessionStaysUsable()
     {
         _importLog = "*** Warning Message 1 ***\r\nCan not delete StillUsed!  It is used in Frame1.\r\n\r\n";
         var result = DeleteAllButNorth("Default-1\r\nNorth\r\nStillUsed");
@@ -260,9 +277,8 @@ public class TableExchangeTests : IDisposable
         Assert.Equal(new[] { "StillUsed" }, difference.RowsKeptByCsi);
         Assert.Equal(new[] { "Default-1" }, difference.RowsAddedByCsi);
         Assert.Equal(new[] { "Can not delete StillUsed!  It is used in Frame1." }, result.CsiWarnings);
-        Assert.Equal(ModelIntegrity.NeedsApproval, _session.Integrity);
-        Assert.Contains("kept: StillUsed", result.Approval!.Message);
-        Assert.Contains("added on its own: Default-1", result.Approval.Message);
+        Assert.Null(result.Approval);
+        Assert.Equal(ModelIntegrity.Modified, _session.Integrity);
         Assert.Contains("StillUsed", File.ReadAllText(result.ImportLogPath));
     }
 

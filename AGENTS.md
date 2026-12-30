@@ -21,10 +21,15 @@ reports that; it does not correct it.
 2. **Say what happened and why**, in terms the user can check in the program. Example: "frame 'B12'
    already has its ends at these two locations, and ETABS did not add a duplicate", not only
    "CSI return code 1".
-3. **Require recovery only when the model's state is unknown.** A session becomes `Uncertain` when
-   the server cannot tell what the model contains. A known outcome, even an unwanted one, leaves
-   the session usable. Example: CSI keeps a material that is still in use; the row is reported and
-   work continues.
+3. **Don't take responsibility for what CSI changes.** Sort every deviation; when in doubt, it is major:
+   - **Numerics only** (same number written differently, rounding that keeps six digits): accept and log it.
+   - **Minor engineering change** (frame orientation normalized, unit mass adjusted to the unit
+     weight): flag it to the client with both values. Work continues.
+   - **Major engineering change** (changed Young's modulus, moved hinge, possible unit error, ignored
+     edit): the engineer must approve before the model can be edited, analyzed, designed or saved.
+     Closing and reopening must not get around this.
+
+   If the model's state is unknown, the session is `Uncertain` and stays blocked.
 4. **Leave CSI defects alone; fix only our own use of the API.** Document a defect where it is
    met (a test comment, a knowledge note) and do not build a workaround. Reading a return value
    correctly, or restoring a setting the server itself changed, is not a workaround.

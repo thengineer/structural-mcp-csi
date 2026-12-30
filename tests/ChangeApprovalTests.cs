@@ -89,19 +89,19 @@ public class ChangeApprovalTests
     }
 
     [Fact]
-    public void TheQuestionNamesUnitErrorsFirstAndLeavesOutKindsApprovedBefore()
+    public void TheQuestionNamesUnitErrorsFirstAndLeavesOutMinorChanges()
     {
         TableField[] fields = [new("Material", "Material", null, true), new("E1", "E1", "ksi", true), new("A1", "A1", "1/F", true), new("GUID", "GUID", null, true)];
         TableData Rows(params string[][] rows) => new(["Material", "E1", "A1", "GUID"], rows.Length, rows.SelectMany(r => r).ToArray());
         var sent = Rows(["C1", "3600", "0.5", "g1"], ["C2", "3700", "0.5", "g2"]);
         var check = ReadBack.Compare("Materials", sent, sent, Rows(["C1", "3600000", "0.6", "n1"], ["C2", "3700", "0.5", "n2"]), fields);
         OpenTable[] tables = [new("Materials", sent, sent, fields, check)];
-        var open = OpenDifferences.InTables("ETABS", tables, _ => false, "import.log");
+        var open = OpenDifferences.InTables("ETABS", tables, "import.log");
         string[] lines = open.Question.Split('\n');
         Assert.Contains("C1, E1 [ksi]: 3600 → 3600000 (the edit did not change this value; it is 1000 times", lines[2]);
         Assert.Contains("C1, A1 [1/F]: 0.5 → 0.6", lines[3]);
-        Assert.Contains("2 values assigned anew by CSI (GUID), such as C1, GUID: g1 → n1", lines[4]);
         Assert.Contains("import.log", open.Question);
-        Assert.DoesNotContain("GUID", OpenDifferences.InTables("ETABS", tables, open.Kinds.Contains, "import.log").Question);
+        Assert.Equal(2, check.Known.Length);
+        Assert.DoesNotContain("GUID", open.Question);
     }
 }
