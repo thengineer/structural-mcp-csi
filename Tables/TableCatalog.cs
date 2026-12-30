@@ -65,10 +65,13 @@ public sealed class TableCatalog
             (string?)f.Element(ns + "fname") ?? (string)f.Element(ns + "fkey")!, null, null)).ToArray();
     }
 
-    internal static TableField[] GetLiveFields(CsiSession session, string tableKey)
+    internal static TableField[] GetLiveFields(CsiSession session, string tableKey) => GetLiveFields(session, tableKey, out _);
+
+    internal static TableField[] GetLiveFields(CsiSession session, string tableKey, out int version)
     {
         ToolCall.WorksOn(tableKey);
-        int version = 0, count = 0;
+        version = 0;
+        int count = 0;
         string[] keys = [], names = [], descriptions = [], units = [];
         bool[] importable = [];
         CsiSession.Check(session.SapModel.DatabaseTables.GetAllFieldsInTable(tableKey, ref version, ref count,

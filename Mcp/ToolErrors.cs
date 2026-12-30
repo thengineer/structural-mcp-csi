@@ -21,7 +21,7 @@ internal static class ToolErrors
         "invalid_geometry_file", "invalid_table_file", "unknown_table", "unknown_section", "unknown_object",
         "unknown_case", "unknown_group", "duplicate_name", "duplicate_object", "read_only_session", "model_locked",
         "model_not_empty", "wrong_product", "wrong_design_code", "export_required", "export_outdated", "rows_left_out",
-        "table_not_editable", "table_empty", "csi_api_missing", "executable_missing", "launch_failed", "process_exited", "version_check_failed",
+        "table_not_editable", "csi_api_missing", "executable_missing", "launch_failed", "process_exited", "version_check_failed",
         "copy_failed", "upgrade_save_failed", "initialize_failed", "template_failed", "table_export_failed", "apply_interrupted", "no_results",
         "object_add_failed", "readback_mismatch", "destination_unavailable", "model_in_use", "model_path_mismatch",
         "save_failed", "window_unavailable", "screenshot_failed", "slab_dialog_failed", "approval_required", "not_anonymized", "report_unavailable", "delivery_failed"

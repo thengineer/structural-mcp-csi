@@ -36,23 +36,29 @@ internal static class CsiTableExchange
         foreach (string key in tableKeys)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var fields = TableCatalog.GetLiveFields(session, key);
+            var fields = TableCatalog.GetLiveFields(session, key, out int fieldsVersion);
             string[] groups = options?.Groups is { } chosen && !chosen.Contains("All", StringComparer.OrdinalIgnoreCase)
                 ? chosen.Distinct().ToArray() : [""];
             TableData table;
             int version;
-            try { table = ExportFromCsi(session, key, fields, editing, out version, groups[0]); }
-            catch (McpException ex) when (empty.Contains(key) && ToolErrors.Code(ex) == "table_export_failed")
+            string? emptyReason = null;
+            try
             {
-                // SAP2000 27 returns code 1 for a table without rows, or writes another table (Program Control) to the file.
-                throw new McpException($"table_empty: '{key}' has no rows in this model, and {session.Product} cannot export it while it is empty. " +
-                    "Leave it out of tableKeys to export the others.", ex);
+                table = ExportOrEmpty(session, key, fields, fieldsVersion, editing, () => empty.Contains(key), out version, groups[0]);
+                foreach (string group in groups.Skip(1))
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    table = ResultEnvelopeTable.Union(table, ExportOrEmpty(session, key, fields, fieldsVersion, false, () => empty.Contains(key), out _, group));
+                }
             }
-            foreach (string group in groups.Skip(1))
+            // With no finished case selected for display, CSI does not flag a result table as empty but fails to export it.
+            catch (McpException ex) when (!editing && ToolErrors.Code(ex) == "table_export_failed" &&
+                (emptyReason = ResultDisplay.EmptyReason(session, fields, empty.Contains(key), options)) != null)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                table = ResultEnvelopeTable.Union(table, ExportFromCsi(session, key, fields, false, out _, group));
+                table = WithoutRows(fields, false);
+                version = fieldsVersion;
             }
+            if (!editing && table.RowCount == 0) emptyReason ??= ResultDisplay.EmptyReason(session, fields, empty.Contains(key), options);
             if (options != null && (options.Cases != null || options.Combos != null))
             {
                 int caseColumn = Array.IndexOf(table.FieldKeys, "OutputCase");
@@ -78,7 +84,7 @@ internal static class CsiTableExchange
                 File.Move(temp, path, true);
                 session.ForgetExport(path);
                 if (snapshot != null) session.RememberExport(snapshot);
-                exports.Add(new(key, path, table.RowCount));
+                exports.Add(new(key, path, table.RowCount, emptyReason));
             }
             finally { Cleanup.DeleteTemporaryFile(temp); }
         }
@@ -91,7 +97,7 @@ internal static class CsiTableExchange
         session.RequireEditAccess(correcting: tableKeys);
         var earlier = session.Open?.Tables ?? [];
         cancellationToken.ThrowIfCancellationRequested();
-        ValidateSelection(session, tableKeys, true);
+        var empty = ValidateSelection(session, tableKeys, true);
         string folder = ToolPath.Absolute(directory, "folder with the CSV files");
         var units = session.GetPresentUnits();
         var pending = new List<PendingTable>();
@@ -102,10 +108,11 @@ internal static class CsiTableExchange
             ToolCall.WorksOn(key);
             string path = CsvPath(folder, session, key);
             var snapshot = session.GetEditSnapshot(path, key);
-            var fields = TableCatalog.GetLiveFields(session, key);
-            var current = ExportFromCsi(session, key, fields, true, out int version);
+            var fields = TableCatalog.GetLiveFields(session, key, out int fieldsVersion);
+            var current = ExportOrEmpty(session, key, fields, fieldsVersion, true, () => empty.Contains(key), out int version);
             if (snapshot.TableVersion != version || snapshot.PresentUnits != units || snapshot.BaselineHash != Baseline(current))
                 throw new McpException($"export_outdated: '{key}' or its units changed in CSI. Export it again before applying edits.");
+            if (current.RowCount == 0) current = current with { FieldKeys = snapshot.FieldKeys };
             using var file = File.OpenText(path);
             var submitted = TableFileCodec.ReadCsv(key, file, snapshot.FieldKeys);
             // A CSV replaces its whole table, so a row left out is a row deleted. Writing only the
@@ -186,7 +193,7 @@ internal static class CsiTableExchange
             {
                 try
                 {
-                    var actual = ExportFromCsi(session, item.Key, item.Fields, true, out _);
+                    var actual = ExportOrEmpty(session, item.Key, item.Fields, item.Version, true, () => ListTables(session).Empty.Contains(item.Key), out _);
                     var check = ReadBack.Compare(item.Key, item.Before, item.Data, actual, item.Fields);
                     var first = earlier.FirstOrDefault(t => t.Key == item.Key);
                     if (first is not null) check = check.With(ReadBack.Compare(item.Key, first.Before, first.Submitted, actual, item.Fields), first.Check);
@@ -254,7 +261,8 @@ internal static class CsiTableExchange
             {
                 try
                 {
-                    var check = ReadBack.Compare(table.Key, table.Before, table.Submitted, ExportFromCsi(session, table.Key, table.Fields, true, out _), table.Fields);
+                    var check = ReadBack.Compare(table.Key, table.Before, table.Submitted,
+                        ExportOrEmpty(session, table.Key, table.Fields, 0, true, () => ListTables(session).Empty.Contains(table.Key), out _), table.Fields);
                     if (!check.SubmittedRowsPresent) open.Add(table with { Check = check });
                 }
                 catch (Exception ex)
@@ -338,14 +346,8 @@ internal static class CsiTableExchange
     {
         if (keys.Length == 0 || keys.Any(string.IsNullOrWhiteSpace) || keys.Distinct(StringComparer.OrdinalIgnoreCase).Count() != keys.Length)
             throw new McpException("invalid_input: Supply a non-empty list of distinct table keys.");
-        int count = 0;
-        string[] available = [], names = [];
-        int[] importTypes = [];
-        bool[] empty = [];
-        CsiSession.Check(session.SapModel.DatabaseTables.GetAllTables(ref count, ref available, ref names, ref importTypes,
-            ref empty), "List model tables");
+        var (available, importTypes, empty) = ListTables(session);
         bool locked = editing && session.SapModel.GetModelIsLocked();
-        var withoutRows = new HashSet<string>(StringComparer.Ordinal);
         foreach (string key in keys)
         {
             ToolCall.WorksOn(key);
@@ -354,11 +356,41 @@ internal static class CsiTableExchange
             // CSI import type 2 requires an unlocked model. Type 3 permits both lock states.
             if (editing && !(importTypes[i] == 3 || (importTypes[i] == 2 && !locked)))
                 throw new McpException($"table_not_editable: '{key}' cannot be interactively edited (import type {importTypes[i]}, locked={locked}).");
-            if (empty is not null && i < empty.Length && empty[i]) withoutRows.Add(key);
         }
         ToolCall.WorksOn(null);
-        return withoutRows;
+        return empty;
     }
+
+    private static (string[] Keys, int[] ImportTypes, HashSet<string> Empty) ListTables(CsiSession session)
+    {
+        int count = 0;
+        string[] keys = [], names = [];
+        int[] importTypes = [];
+        bool[] empty = [];
+        CsiSession.Check(session.SapModel.DatabaseTables.GetAllTables(ref count, ref keys, ref names, ref importTypes,
+            ref empty), "List model tables");
+        return (keys, importTypes, keys.Where((_, i) => empty is not null && i < empty.Length && empty[i]).ToHashSet(StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// Exports a table, or returns its columns without rows when it is empty and CSI cannot export it.
+    /// SAP2000 27 returns code 1 for a table without rows, or supplies another table (Program Control).
+    /// Neither sign is enough alone: ETABS 23 flags design preferences as empty and still exports their rows.
+    /// </summary>
+    private static TableData ExportOrEmpty(CsiSession session, string key, TableField[] fields, int fieldsVersion, bool editing,
+        Func<bool> flaggedEmpty, out int version, string group = "")
+    {
+        try { return ExportFromCsi(session, key, fields, editing, out version, group); }
+        catch (McpException ex) when (ToolErrors.Code(ex) == "table_export_failed" && flaggedEmpty())
+        {
+            version = fieldsVersion;
+            return WithoutRows(fields, editing);
+        }
+    }
+
+    // CSI's editing exports contain the importable fields in the order of its field list.
+    private static TableData WithoutRows(TableField[] fields, bool editing) =>
+        new(fields.Where(f => !editing || f.IsImportable == true).Select(f => f.FieldKey).ToArray(), 0, []);
 
     private static TableData ExportFromCsi(CsiSession session, string key, TableField[] fields, bool editing, out int version, string group = "")
     {
@@ -388,6 +420,8 @@ internal static class CsiTableExchange
 
     private static string Baseline(TableData table)
     {
+        // An empty table has no fixed header: SAP2000 27 may refuse one export of it and answer the next.
+        if (table.RowCount == 0) return "";
         using var hash = SHA256.Create();
         using var stream = new CryptoStream(Stream.Null, hash, CryptoStreamMode.Write);
         using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
