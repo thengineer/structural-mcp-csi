@@ -339,7 +339,7 @@ internal sealed class GeometryImport
             text += added.Length > 0 ? $" but added {kind.Label} {Quote(added)}." : $" but the number of {kind.Label}s changed.";
         }
         catch (Exception) { text += "."; }
-        // SAP2000 27.1 does this only while the window has never been shown, in 2D models (BACKLOG CSI-013).
+        // SAP2000 27.1 does this only while the window has never been shown, in 2D models (CSI-013).
         if (code == 1 && kind == _point && _session.InstallationId.StartsWith("sap2000-27", StringComparison.Ordinal) && _session.IsHidden)
             text += " SAP2000 27 is known to report this for 2D models whose window has never been shown, even though it creates the point." +
                 " If this is a 2D model: close_model with saveChanges=false, open_model again with visible=true, then retry.";
