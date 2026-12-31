@@ -76,6 +76,7 @@ public sealed class TableCatalog
         bool[] importable = [];
         CsiSession.Check(session.SapModel.DatabaseTables.GetAllFieldsInTable(tableKey, ref version, ref count,
             ref keys, ref names, ref descriptions, ref units, ref importable), $"Get fields for {tableKey}");
-        return Enumerable.Range(0, count).Select(i => new TableField(keys[i], names[i], units[i], importable[i])).ToArray();
+        return Enumerable.Range(0, count).Select(i => new TableField(keys[i], names[i], units[i], importable[i],
+            i < descriptions.Length && !string.IsNullOrWhiteSpace(descriptions[i]) ? descriptions[i] : null)).ToArray();
     }
 }

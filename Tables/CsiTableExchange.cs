@@ -181,6 +181,11 @@ internal static class CsiTableExchange
                 logFile.WriteLine($"CSI did not return an apply result: {ex.Message}");
             }
             logFile.WriteLine(log);
+            // CSI's own errors and warnings, placed in the submitted tables.
+            var reported = ImportMessage.Read(log).Select(message => PlacedMessage.Place(message, pending.Select(p => (p.Key, p.Data, p.Fields)))).ToArray();
+            // Fields whose value CSI did not take, to return what CSI says about them.
+            var notTaken = new List<(string Table, TableField Field)>();
+            notTaken.AddRange(reported.Where(m => m.TableKey is not null && m.Field is not null && !m.AboutEmptyCell).Select(m => (m.TableKey!, m.Field!)));
             var verified = new List<string>();
             var unverified = new List<string>();
             var skipped = new List<SkippedImportRows>();
@@ -188,16 +193,20 @@ internal static class CsiTableExchange
             var adjusted = new List<TableAdjustments>();
             var mismatches = new List<TableMismatch>();
             var notApplied = new List<TableEditsNotApplied>();
+            var notAdded = new List<RowsNotAdded>();
             bool allRead = true;
             foreach (var item in pending)
             {
                 try
                 {
                     var actual = ExportOrEmpty(session, item.Key, item.Fields, item.Version, true, () => ListTables(session).Empty.Contains(item.Key), out _);
-                    var check = ReadBack.Compare(item.Key, item.Before, item.Data, actual, item.Fields);
+                    var refused = reported.Where(m => m.TableKey == item.Key && m.Row is not null).Select(m => m.Row!.Value).ToHashSet();
+                    var check = ReadBack.Compare(item.Key, item.Before, item.Data, actual, item.Fields, refused);
                     var first = earlier.FirstOrDefault(t => t.Key == item.Key);
                     if (first is not null) check = check.With(ReadBack.Compare(item.Key, first.Before, first.Submitted, actual, item.Fields), first.Check);
-                    if (!check.SubmittedRowsPresent)
+                    notTaken.AddRange(check.Mismatches.Concat(check.NotApplied).Where(cell => cell.Submitted.Length > 0 && cell.Note.StartsWith(ReadBack.NotTaken, StringComparison.Ordinal))
+                        .Select(cell => item.Fields.FirstOrDefault(f => f.FieldKey == cell.Field)).OfType<TableField>().Select(field => (item.Key, field)));
+                    if (check.NeedsApproval)
                         open.Add(first is null ? new(item.Key, item.Before, item.Data, item.Fields, check) : first with { Check = check });
                     foreach (var cell in check.Rounded.Concat(check.Known)) logFile.WriteLine($"'{item.Key}': {Line(cell)}");
                     foreach (var cell in check.Mismatches) logFile.WriteLine($"'{item.Key}': MISMATCH {Line(cell)}");
@@ -210,8 +219,13 @@ internal static class CsiTableExchange
                         continue;
                     }
                     logFile.WriteLine($"Read-back differs for '{item.Key}' (submitted {item.Data.RowCount}, read back {actual.RowCount} rows).");
-                    // Rows CSI kept or added on its own leave a known state: every submitted row is in the model.
-                    if (check.KeptRows.Length + check.AddedRows.Length > 0 && check.SubmittedRowsPresent)
+                    if (check.NotAddedRows.Length > 0)
+                    {
+                        logFile.WriteLine($"New rows CSI reported and did not add: {string.Join(", ", check.NotAddedRows)}.");
+                        notAdded.Add(new(item.Key, Capped(check.NotAddedRows, 10, "")));
+                    }
+                    // Rows CSI kept or added on its own leave a known state: every submitted row CSI did not refuse is in the model.
+                    if (check.KeptRows.Length + check.AddedRows.Length > 0 && !check.NeedsApproval)
                     {
                         logFile.WriteLine($"All submitted rows are present. CSI kept {check.KeptRows.Length} row(s) the edit left out: {string.Join(", ", check.KeptRows)}. " +
                             $"CSI added {check.AddedRows.Length} row(s): {string.Join(", ", check.AddedRows)}.");
@@ -223,7 +237,7 @@ internal static class CsiTableExchange
                         logFile.WriteLine($"CSI did not apply {check.NotApplied.Length} edit(s) in '{item.Key}'. These cells hold the values from before the import.");
                         notApplied.Add(new(item.Key, check.NotApplied.Length, check.NotApplied.Take(ShownCells).ToArray()));
                     }
-                    if (check.SubmittedRowsPresent)
+                    if (!check.NeedsApproval)
                     {
                         if (check.NotApplied.Length > 0) unverified.Add(item.Key);
                         continue;
@@ -263,7 +277,7 @@ internal static class CsiTableExchange
                 {
                     var check = ReadBack.Compare(table.Key, table.Before, table.Submitted,
                         ExportOrEmpty(session, table.Key, table.Fields, 0, true, () => ListTables(session).Empty.Contains(table.Key), out _), table.Fields);
-                    if (!check.SubmittedRowsPresent) open.Add(table with { Check = check });
+                    if (check.NeedsApproval) open.Add(table with { Check = check });
                 }
                 catch (Exception ex)
                 {
@@ -271,21 +285,27 @@ internal static class CsiTableExchange
                     logFile.WriteLine($"Read-back failed for '{table.Key}': {ex.Message}");
                 }
             }
-            // The outcome is known once CSI reports no error and every table could be read back. Major differences are then for the user to judge.
-            outcomeKnown = allRead && code == 0 && fatal == 0 && errors == 0;
+            // The outcome is known once every table could be read back, also after errors CSI reports for single
+            // records: the read-back shows what became of them. Major differences are then for the user to judge.
+            outcomeKnown = allRead && code == 0 && fatal == 0;
             ApprovalResult? approval = null;
             if (outcomeKnown && open.Count > 0)
             {
-                var question = OpenDifferences.InTables(session.Product, open.ToArray(), logPath);
+                var question = OpenDifferences.InTables(session.Product, open.ToArray(), logPath, reported);
                 session.AwaitApproval(question);
                 approval = ChangeApproval.AfterImport(question);
             }
             else if (outcomeKnown) session.MarkModified();
-            var messages = ImportWarnings(log);
+            string[] warningLines = reported.Where(m => !m.Message.IsError).Select(m => m.Line()).ToArray();
+            string[] errorLines = reported.Where(m => m.Message.IsError).Select(m => m.Line()).ToArray();
+            var descriptions = notTaken.Where(f => f.Field.Description is not null).DistinctBy(f => (f.Table, f.Field.FieldKey))
+                .Select(f => new FieldDescription(f.Table, f.Field.FieldKey, f.Field.Description!)).Take(ShownDescriptions).ToArray();
             return new(code, fatal, errors, warnings, info, logPath, verified.ToArray(), unverified.ToArray(), skipped.ToArray(),
-                differences.Count > 0 ? differences.ToArray() : null, messages.Length > 0 ? Capped(messages, 20, " in the import log") : null,
+                differences.Count > 0 ? differences.ToArray() : null, warningLines.Length > 0 ? Capped(warningLines, 20, " in the import log") : null,
                 mismatches.Count > 0 ? mismatches.ToArray() : null, adjusted.Count > 0 ? adjusted.ToArray() : null, approval,
-                notApplied.Count > 0 ? notApplied.ToArray() : null);
+                notApplied.Count > 0 ? notApplied.ToArray() : null,
+                errorLines.Length > 0 ? Capped(errorLines, 20, " in the import log") : null, descriptions.Length > 0 ? descriptions : null,
+                notAdded.Count > 0 ? notAdded.ToArray() : null);
         }
         finally
         {
@@ -324,7 +344,7 @@ internal static class CsiTableExchange
         return (fewer, RowLabels(current, rows.ToArray()).Where(label => !remaining.Contains(label)).Distinct().ToArray());
     }
 
-    private static string[] RowLabels(TableData table, int[] rows)
+    internal static string[] RowLabels(TableData table, int[] rows)
     {
         int col = Array.IndexOf(table.FieldKeys, "Name");
         if (col < 0) col = 0;
@@ -437,7 +457,7 @@ internal static class CsiTableExchange
 
     private static int IdColumn(TableData table) => Array.FindIndex(table.FieldKeys, key => key is "GUID" or "UniqueName");
 
-    private const int ShownCells = 20, ShownExamples = 3;
+    private const int ShownCells = 20, ShownExamples = 3, ShownDescriptions = 12;
 
     private static string Line(CellDifference cell) =>
         $"{cell.Row}, {cell.Field}{(cell.Units is null ? "" : $" [{cell.Units}]")}: submitted '{cell.Submitted}', read back '{cell.ReadBack}' ({cell.Note})";
@@ -454,25 +474,4 @@ internal static class CsiTableExchange
 
     private static string[] Capped(string[] items, int limit, string where) =>
         items.Length <= limit ? items : [.. items.Take(limit), $"and {items.Length - limit} more{where}"];
-
-    /// <summary>The warning messages of a CSI import log, each prefixed with its table when CSI names one.</summary>
-    internal static string[] ImportWarnings(string log)
-    {
-        var lines = log.Split('\n').Select(line => line.Trim()).ToArray();
-        var found = new List<string>();
-        for (int i = 0; i < lines.Length; i++)
-        {
-            if (!lines[i].StartsWith("*** Warning Message", StringComparison.Ordinal)) continue;
-            string table = "";
-            var text = new List<string>();
-            for (; i + 1 < lines.Length && lines[i + 1].Length > 0 && !lines[i + 1].StartsWith("***", StringComparison.Ordinal); i++)
-            {
-                const string label = "Table name:";
-                if (lines[i + 1].StartsWith(label, StringComparison.Ordinal)) table = lines[i + 1][label.Length..].Trim() + ": ";
-                else text.Add(lines[i + 1]);
-            }
-            if (text.Count > 0) found.Add(table + string.Join(" ", text));
-        }
-        return found.ToArray();
-    }
 }

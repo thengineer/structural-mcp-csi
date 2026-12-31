@@ -20,8 +20,8 @@ public class ReadBackTests
     private static TableData Table(TableField[] fields, params string[][] rows) =>
         new(fields.Select(f => f.FieldKey).ToArray(), rows.Length, rows.SelectMany(row => row).ToArray());
 
-    private static ReadBack.Result Compare(TableField[] fields, string[][] before, string[][] sent, string[][] back, string key = "Any") =>
-        ReadBack.Compare(key, Table(fields, before), Table(fields, sent), Table(fields, back), fields);
+    private static ReadBack.Result Compare(TableField[] fields, string[][] before, string[][] sent, string[][] back, string key = "Any", int[]? refused = null) =>
+        ReadBack.Compare(key, Table(fields, before), Table(fields, sent), Table(fields, back), fields, refused?.ToHashSet());
 
     private static string[] With(string[] row, int column, string value) { row = [.. row]; row[column] = value; return row; }
 
@@ -348,6 +348,35 @@ public class ReadBackTests
         Assert.Empty(check.Mismatches);
         var cell = Assert.Single(check.NotApplied);
         Assert.Equal(("SteelCode", "New steel", "Old steel", ReadBack.NotTaken + ReadBack.OldStays), (cell.Field, cell.Submitted, cell.ReadBack, cell.Note));
+    }
+
+    [Fact]
+    public void ANewRowCsiReportedAndSkippedIsNotAddedAndEveryOtherAbsentRowIsMissing()
+    {
+        // ETABS 23.3.2 skips a group assignment of the type Frame (it has to be Line) and says so in its import log.
+        TableField[] members = [new("GroupName", "Group Name", null, true), new("ObjectType", "Object Type", null, true), new("UniqueName", "Object Unique Name", null, true)];
+        string[] line = ["G1", "Line", "1"], frame = ["G1", "Frame", "2"];
+        var check = Compare(members, [line], [line, frame], [line], "Group Assignments", refused: [1]);
+        Assert.Equal(["row 2 (G1)"], check.NotAddedRows);
+        Assert.Empty(check.MissingRows);
+        Assert.False(check.NeedsApproval);
+        Assert.False(check.SubmittedRowsPresent);
+        // Without a word from CSI the same row is missing.
+        var silent = Compare(members, [line], [line, frame], [line], "Group Assignments");
+        Assert.Equal((1, 0, true), (silent.MissingRows.Length, silent.NotAddedRows.Length, silent.NeedsApproval));
+        // A message about another row does not excuse it either.
+        Assert.True(Compare(members, [line], [line, frame], [line], "Group Assignments", refused: [0]).NeedsApproval);
+
+        // A row that existed is a loss whatever CSI said: ETABS 23.3.2 deletes a load pattern whose new type it does not know.
+        var lost = Compare(Patterns, [Dead, Live], [Dead, With(Live, 1, "Earthquake")], [Dead], refused: [1]);
+        Assert.Equal(["Live"], lost.MissingRows);
+        Assert.Empty(lost.NotAddedRows);
+        Assert.True(lost.NeedsApproval);
+        // So is a refused row in an edit that left an existing row out: it can be that row under another name.
+        var renamed = Compare(members, [line], [["G2", "Frame", "1"]], [], "Group Assignments", refused: [0]);
+        Assert.Equal((1, 0), (renamed.MissingRows.Length, renamed.NotAddedRows.Length));
+        // A message about a row that arrived changes nothing.
+        Assert.True(Compare(Patterns, [Dead], [Dead, NewLive], [Dead, With(NewLive, 3, "g-new")], refused: [1]).Verified);
     }
 
     [Fact]

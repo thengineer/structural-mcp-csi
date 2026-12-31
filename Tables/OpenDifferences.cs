@@ -21,9 +21,10 @@ internal sealed class OpenDifferences(string details, string formQuestion, strin
     /// <summary>A form for this was shown and never came back: the client ended the call first, or it is still waiting.</summary>
     internal bool FormPending { get; set; }
 
-    private const int ShownCells = 3, ShownGroups = 12, ShownNames = 10;
+    private const int ShownCells = 3, ShownGroups = 12, ShownNames = 10, ShownMessages = 5;
 
-    internal static OpenDifferences InTables(string product, OpenTable[] tables, string logPath)
+    /// <param name="reported">What CSI's import log says, so the user sees why a value or row was not taken.</param>
+    internal static OpenDifferences InTables(string product, OpenTable[] tables, string logPath, PlacedMessage[]? reported = null)
     {
         var lines = new List<string> { $"{product} did not store this table edit exactly as submitted (submitted → now in the model)." };
         foreach (var table in tables)
@@ -41,6 +42,10 @@ internal sealed class OpenDifferences(string details, string formQuestion, strin
             if (changed.Length > ShownGroups) lines.Add($"- {changed.Skip(ShownGroups).Sum(g => g.Count())} more changed values in {changed.Skip(ShownGroups).Select(g => g.Key.Field).Distinct().Count()} other fields");
             if (check.MissingRows.Length > 0) lines.Add($"- Rows that are not in the model: {Names(check.MissingRows)}");
             if (check.ReorderedRecords.Length > 0) lines.Add($"- {ReadBack.OrderText(check.ReorderedRecords)}, which can change their meaning");
+            if (check.NotAddedRows.Length > 0) lines.Add($"- New rows {product} did not add: {Names(check.NotAddedRows)}");
+            var said = (reported ?? []).Where(m => m.TableKey == table.Key && !m.AboutEmptyCell).ToArray();
+            foreach (var message in said.Take(ShownMessages)) lines.Add($"- {product} reported: {message.Line(withTable: false)}");
+            if (said.Length > ShownMessages) lines.Add($"- {product} reported {said.Length - ShownMessages} more messages");
         }
         lines.Add($"Every difference is listed in {logPath}");
         return new(string.Join("\n", lines), $"Keep what {product} changed? Accept = keep it. Decline = do not keep it.", "Keep these values?", tables, logPath);
