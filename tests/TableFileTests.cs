@@ -10,6 +10,13 @@ public class TableFileTests
     ];
 
     [Fact]
+    public void TheDesignCodeNoteIsServedAndTheTableNotesPointToIt()
+    {
+        Assert.Contains("EN 1993-1-1:2005/A1:2014", CatalogEndpoints.DesignCodes());
+        Assert.Contains("csi://knowledge/design-codes", CatalogEndpoints.TableImportNotes());
+    }
+
+    [Fact]
     public void CsiTabsRoundTripThroughRealCsv()
     {
         const string tabData = "Label\tNote\tElevation\r\n001\tLevel 2, \"North\"\t\r\n";

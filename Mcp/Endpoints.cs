@@ -79,7 +79,7 @@ public sealed class ModelTools(CsiSessions sessions)
     public Task<SteelOverwriteResult[]> SetSteelDesignOverwritesAsync(Guid sessionId, string[] frames, SteelOverwrite[] overwrites, CancellationToken cancellationToken = default) =>
         sessions.InvokeAsync(sessionId, session => ModelAssignments.SetSteelOverwrites(session, frames, overwrites), cancellationToken);
 
-    [McpServerTool(Name = "run_design"), Description("Run design in ReadWrite -> status per procedure. types: all, one name or array of steel, concrete, composite-beam, composite-column, concrete-shell, concrete-slab, aluminum, cold-formed. stories: ETABS concrete-slab only, exact names, default all eligible.")]
+    [McpServerTool(Name = "run_design"), Description("Run design in ReadWrite -> status per procedure. types: all, one name or array of steel, concrete, composite-beam, composite-column, concrete-shell, concrete-slab, aluminum, cold-formed. stories: ETABS concrete-slab only, exact names, default all eligible. Design code = field of Program Control table; exact names: csi://knowledge/design-codes.")]
     public Task<DesignOutcome[]> RunDesignAsync(Guid sessionId, JsonElement types, string[]? stories = null, CancellationToken cancellationToken = default)
     {
         string[] requested = types.ValueKind switch
@@ -181,6 +181,10 @@ public sealed class CatalogEndpoints(TableCatalog catalog, CsiSessions sessions)
 
         `csiErrors` and `csiWarnings` name the row and field, and `fieldDescriptions` repeats CSI's text for each field whose value was not taken.
 
+        ## Design codes
+
+        The design code fields of `Program Control` (`StlFrmCode`, `ConcFrmCode` and others in ETABS; `SteelCode`, `ConcCode` and others in SAP2000) take only CSI's own spelling of a code name, and CSI's description does not list the names. Another name gives no message, and ETABS then sets a code of its own. Read csi://knowledge/design-codes for the names before you write one.
+
         ## GUID columns
 
         A GUID is the program's internal ID of a row, in ETABS and in SAP2000. It says nothing about the model. Leave the column as exported, leave it empty in new rows, and never write or change one: the program fills it in and may replace it. The server uses GUIDs to match rows and does not report differences in them; the import log lists them.
@@ -209,6 +213,14 @@ public sealed class CatalogEndpoints(TableCatalog catalog, CsiSessions sessions)
     public static string SessionRecovery()
     {
         using var reader = new StreamReader(typeof(CatalogEndpoints).Assembly.GetManifestResourceStream("CsiMcp.SessionRecovery")!);
+        return reader.ReadToEnd();
+    }
+
+    [McpServerResource(Name = "design_codes", UriTemplate = "csi://knowledge/design-codes", MimeType = "text/markdown"),
+     Description("Design code names ETABS and SAP2000 take, by design type and Program Control field; lists of one release each.")]
+    public static string DesignCodes()
+    {
+        using var reader = new StreamReader(typeof(CatalogEndpoints).Assembly.GetManifestResourceStream("CsiMcp.DesignCodes")!);
         return reader.ReadToEnd();
     }
 
