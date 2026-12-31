@@ -11,6 +11,7 @@ internal sealed record OpenTable(string Key, TableData Before, TableData Submitt
 /// <param name="chatQuestion">Comes last in the chat, where there are no buttons.</param>
 internal sealed class OpenDifferences(string details, string formQuestion, string chatQuestion, OpenTable[] tables, string? logPath)
 {
+    internal string Details => details;
     internal string Question => $"{details}\n{chatQuestion}";
     internal string FormText => $"{formQuestion}\n{details}";
     internal OpenTable[] Tables => tables;

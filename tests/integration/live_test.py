@@ -498,9 +498,35 @@ def integrity(s, session):
 
 def approve(s, session, result):
     """Answer the question as a user would in the chat: this test client shows no forms."""
-    check(result.get("approval", {}).get("status") == "open" and "Keep these values?" in result["approval"]["message"], f"No question: {result}")
+    message = result.get("approval", {}).get("message", "")
+    # The import asks nobody. It says what is open and that approve_changes asks the user.
+    check(result.get("approval", {}).get("status") == "open" and message.startswith("The model is on hold") and "Keep these values?" not in message,
+          f"Import result: {result}")
+    # A yes before the question was shown to anyone approves nothing.
+    asked = s.call("approve_changes", sessionId=session, userApproved=True)
+    check(asked["status"] == "open" and "Keep these values?" in asked["message"] and integrity(s, session) == "NeedsApproval", f"Question: {asked}")
     answer = s.call("approve_changes", sessionId=session, userApproved=True)
     check(answer["status"] == "approved" and integrity(s, session) == "Modified", f"Approval: {answer}")
+
+
+def on_hold(s, session):
+    """Neither saving on close nor going on works around an open difference."""
+    check(integrity(s, session) == "NeedsApproval", "The model is not on hold")
+    for tool, arguments in (("close_model", {"saveChanges": True}), ("run_analysis", {})):
+        try:
+            s.call(tool, sessionId=session, **arguments)
+            raise CheckFailed(f"{tool} ran without approval")
+        except ToolError as error:
+            check("approval_required" in str(error), f"{tool}: {error}")
+
+
+def ignored(s, session, result, table, field):
+    """CSI kept the old value: reported, not verified, and nothing to approve."""
+    cells = [c for t in result.get("editsNotApplied") or [] if t["tableKey"] == table for c in t["cells"]]
+    check([c["field"] for c in cells] == [field] and "the old value stays" in cells[0]["note"], f"Ignored edit not reported: {result}")
+    check(table in result["unverifiedTableKeys"] and not result.get("mismatches") and not result.get("approval"), f"Ignored edit: {result}")
+    check(integrity(s, session) == "Modified", f"An ignored edit put the model on hold: {integrity(s, session)}")
+    print(f"      ignored edit: {field} {cells[0]['submitted']} -> {cells[0]['readBack']}")
 
 
 def analysis_and_results(s):
@@ -596,22 +622,35 @@ def ordinary_edits_verify(s):
         verified("auto select list", "Frame Section Property Definitions - Auto Select List", lambda rows: rows + [
             {"Name": "AS1", "DesignType": "Steel", "FromFile": "No", "StartSect": "Median", "IncludedSec": "W10X100"}, {"Name": "AS1", "IncludedSec": "W12X26"}])
         verified("steel sections", "Frame Section Property Definitions - Steel I/Wide Flange", lambda rows: None)
+        # ETABS 23 ignores a steel code name it does not know and reports no error: the old code stays.
+        control = "Program Control"
+        result = edit_table(s, session, control, lambda rows: rows[0].update(StlFrmCode="EN 1993-1-1-2005"))
+        ignored(s, session, result, control, "StlFrmCode")
+        # Another name it knows, but stores under its own. That is a value nobody submitted, so the model is on hold.
+        result = edit_table(s, session, control, lambda rows: rows[0].update(StlFrmCode="Eurocode 3-2005"))
+        cells = [c for t in result.get("mismatches") or [] for c in t["cells"]]
+        check([c["field"] for c in cells] == ["StlFrmCode"] and "it stored another one" in cells[0]["note"], f"Other code name not flagged: {result}")
+        check(result["approval"]["status"] == "open" and result["approval"]["message"].startswith("The model is on hold"), f"Import result: {result}")
+        on_hold(s, session)
+        # The assistant corrects its own slip with the name ETABS uses. Nobody has to be asked.
+        stored = cells[0]["readBack"]
+        result = edit_table(s, session, control, lambda rows: rows[0].update(StlFrmCode=stored))
+        check(integrity(s, session) == "NeedsApproval" and result.get("approval"), f"Importing the stored value again settled it: {result}")
+        other = "AISC 360-16" if stored != "AISC 360-16" else "AISC 360-10"
+        result = edit_table(s, session, control, lambda rows: rows[0].update(StlFrmCode=other))
+        check(control in result["verifiedTableKeys"] and not result.get("approval") and integrity(s, session) == "Modified", f"Correction: {result}")
     else:
         verified("concrete section", "Frame Section Properties 01 - General",
                  lambda rows: rows + [{"SectionName": "R12x24", "Material": "4000Psi", "Shape": "Rectangular", "t3": "24", "t2": "12"}])
         # SAP2000 27.1 defect: it keeps its own expected concrete strength and reports no error. That must never verify.
         result = edit_table(s, session, "Material Properties 03b - Concrete Data", lambda rows: rows[0].update(eFc="5.5"))
         cells = [c for t in result.get("mismatches") or [] for c in t["cells"]]
-        check([c["field"] for c in cells] == ["eFc"] and "did not take" in cells[0]["note"], f"Ignored strength not flagged: {result}")
-        check(integrity(s, session) == "NeedsApproval", "An ignored edit did not need approval")
-        # Neither saving on close nor going on works around the question.
-        for tool, arguments in (("close_model", {"saveChanges": True}), ("run_analysis", {})):
-            try:
-                s.call(tool, sessionId=session, **arguments)
-                raise CheckFailed(f"{tool} ran without approval")
-            except ToolError as error:
-                check("approval_required" in str(error), f"{tool}: {error}")
+        check([c["field"] for c in cells] == ["eFc"] and "it stored another one" in cells[0]["note"], f"Replaced strength not flagged: {result}")
+        on_hold(s, session)
         approve(s, session, result)
+        # From then on it ignores the edit: its value stays. Nothing in the model changed, so nothing is asked.
+        concrete = "Material Properties 03b - Concrete Data"
+        ignored(s, session, edit_table(s, session, concrete, lambda rows: rows[0].update(eFc="6.5")), concrete, "eFc")
     s.close(session, saveChanges=False)
 
 

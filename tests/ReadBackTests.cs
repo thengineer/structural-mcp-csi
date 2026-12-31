@@ -49,18 +49,53 @@ public class ReadBackTests
     }
 
     [Fact]
-    public void AnEditCsiIgnoredIsAMismatch()
+    public void AnEditCsiIgnoredIsNotAppliedAndNothingToApprove()
     {
-        // SAP2000 27.1 keeps its own expected concrete strength and reports no error.
+        // SAP2000 27.1 keeps its own expected concrete strength and reports no error. The model is as it was.
         TableField[] fields = [new("Material", "Material", null, true), new("eFc", "eFc", "Kip/in2", true)];
         var check = Compare(fields, [["C", "4.35"]], [["C", "5.5"]], [["C", "4.35"]]);
-        Assert.Equal(ReadBack.NotTaken + ReadBack.OldStays, Assert.Single(check.Mismatches).Note);
-        // An emptied cell that kept its value was not taken either.
-        Assert.Equal(ReadBack.NotTaken + ReadBack.OldStays, Assert.Single(Compare(fields, [["C", "4.35"]], [["C", ""]], [["C", "4.35"]]).Mismatches).Note);
-        // Storing something else is another case, as is an edit that comes back with another unit.
-        Assert.Equal(ReadBack.NotTaken + ReadBack.OtherStored, Assert.Single(Compare(fields, [["C", "4.35"]], [["C", "5.5"]], [["C", "4.9"]]).Mismatches).Note);
-        Assert.Equal(ReadBack.NotTaken + ReadBack.NothingStored, Assert.Single(Compare(fields, [["C", "4.35"]], [["C", "5.5"]], [["C", ""]]).Mismatches).Note);
+        var cell = Assert.Single(check.NotApplied);
+        Assert.Equal(("C", "eFc", "5.5", "4.35", ReadBack.NotTaken + ReadBack.OldStays), (cell.Row, cell.Field, cell.Submitted, cell.ReadBack, cell.Note));
+        Assert.Empty(check.Mismatches);
+        Assert.True(check.SubmittedRowsPresent);
+        // The table is still not as submitted.
+        Assert.False(check.Verified);
+        // An emptied cell that kept its value was not taken either, and neither was an edit that stays at its old value written another way.
+        Assert.Equal(ReadBack.NotTaken + ReadBack.OldStays, Assert.Single(Compare(fields, [["C", "4.35"]], [["C", ""]], [["C", "4.35"]]).NotApplied).Note);
+        Assert.Single(Compare(fields, [["C", "4.35"]], [["C", "5.5"]], [["C", "4.350000000000001"]]).NotApplied);
+        // The old value is no unit error, even if it is twelve times the edit.
+        Assert.Equal(ReadBack.NotTaken + ReadBack.OldStays, Assert.Single(Compare(fields, [["C", "12"]], [["C", "1"]], [["C", "12"]]).NotApplied).Note);
+    }
+
+    [Fact]
+    public void AnEditCsiReplacedWithItsOwnValueIsAMismatch()
+    {
+        TableField[] fields = [new("Material", "Material", null, true), new("eFc", "eFc", "Kip/in2", true)];
+        foreach (var (back, note) in new[] { ("4.9", ReadBack.NotTaken + ReadBack.OtherStored), ("", ReadBack.NotTaken + ReadBack.NothingStored) })
+        {
+            var check = Compare(fields, [["C", "4.35"]], [["C", "5.5"]], [["C", back]]);
+            Assert.Equal(note, Assert.Single(check.Mismatches).Note);
+            Assert.Empty(check.NotApplied);
+        }
         Assert.Contains("1000 times", Assert.Single(Compare(fields, [["C", "4.35"]], [["C", "5.5"]], [["C", "5500"]]).Mismatches).Note);
+        // A row the edit added has no old value to keep.
+        Assert.Equal(ReadBack.NotTaken + ReadBack.OtherStored, Assert.Single(Compare(fields, [["C", "4.35"]], [["C", "4.35"], ["D", "5.5"]], [["C", "4.35"], ["D", "4"]]).Mismatches).Note);
+        // A value nobody edited that changed is never "not applied".
+        Assert.StartsWith(ReadBack.Untouched, Assert.Single(Compare(fields, [["C", "4.35"]], [["C", "4.35"]], [["C", "4.9"]]).Mismatches).Note);
+    }
+
+    [Fact]
+    public void ACorrectionCsiIgnoredLeavesTheFirstDifferenceOpen()
+    {
+        TableField[] fields = [new("Material", "Material", null, true), new("eFc", "eFc", "Kip/in2", true), new("Note", "Note", null, true)];
+        // First import: 5.5 submitted, CSI stored 4.9. The correction submits 6, which CSI ignores, and a note it ignores too.
+        var first = Compare(fields, [["C", "4.35", "a"]], [["C", "5.5", "a"]], [["C", "4.9", "a"]]);
+        var correction = Compare(fields, [["C", "4.9", "a"]], [["C", "6", "b"]], [["C", "4.9", "a"]]);
+        Assert.Equal(2, correction.NotApplied.Length);
+        var both = correction.With(Compare(fields, [["C", "4.35", "a"]], [["C", "5.5", "a"]], [["C", "4.9", "a"]]), first);
+        Assert.Equal(("eFc", "5.5", "4.9"), Assert.Single(both.Mismatches) is var open ? (open.Field, open.Submitted, open.ReadBack) : default);
+        // Listed once: as still open, not also as an edit that was not applied.
+        Assert.Equal("Note", Assert.Single(both.NotApplied).Field);
     }
 
     [Theory]
@@ -265,7 +300,8 @@ public class ReadBackTests
         TableField[] fields = [new("SteelCode", "Steel", null, true), new("ConcCode", "Concrete", null, true)];
         var check = Compare(fields, [["Old steel", "Old concrete"]], [["New steel", "New concrete"]], [["Old steel", "New concrete"]]);
         Assert.Empty(check.MissingRows);
-        var cell = Assert.Single(check.Mismatches);
+        Assert.Empty(check.Mismatches);
+        var cell = Assert.Single(check.NotApplied);
         Assert.Equal(("SteelCode", "New steel", "Old steel", ReadBack.NotTaken + ReadBack.OldStays), (cell.Field, cell.Submitted, cell.ReadBack, cell.Note));
     }
 

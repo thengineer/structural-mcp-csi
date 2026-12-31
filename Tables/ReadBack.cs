@@ -5,9 +5,9 @@ namespace CsiMcp;
 
 /// <summary>
 /// Compares a table read back after an import with what was submitted. Rounding passes. Minor
-/// changes CSI is known to make are flagged; the user has to approve every other one. Values nobody
-/// edited count too: an ETABS release once converted units in one direction only, so 2.5 kip/in came
-/// back as 2500 kip/in.
+/// changes CSI is known to make are flagged, and so is an edit CSI ignored, which leaves the old value
+/// in the model. The user has to approve every other difference. Values nobody edited count too: an
+/// ETABS release once converted units in one direction only, so 2.5 kip/in came back as 2500 kip/in.
 /// </summary>
 internal static partial class ReadBack
 {
@@ -28,13 +28,16 @@ internal static partial class ReadBack
     // Membership lists: which rows there are matters, not their order. CSI sorts them.
     private static readonly HashSet<string> OrderFree = new(StringComparer.Ordinal) { "Group Assignments", "Groups 2 - Assignments" };
 
-    private enum Difference { Rounded, Known, Changed }
+    private enum Difference { Rounded, Known, NotApplied, Changed }
 
     internal sealed record Result(CellDifference[] Rounded, CellDifference[] Known, CellDifference[] Mismatches, string[] MissingRows,
         string[] KeptRows, string[] AddedRows, string[] ReorderedRecords)
     {
-        /// <summary>CSI lists the records in another order, as it does by name. Each one kept its own rows in order, so nothing changed.</summary>
+        /// <summary>CSI lists the records in another order than submitted. Each one kept its own rows in order, so nothing changed.</summary>
         internal bool ListedInOtherOrder { get; init; }
+
+        /// <summary>Edits CSI ignored: the cell holds the value it had before the import, so the model did not change there.</summary>
+        internal CellDifference[] NotApplied { get; init; } = [];
 
         /// <summary>
         /// Adds what still needs approval from an earlier import. A correction that leaves a changed value alone submits
@@ -44,9 +47,12 @@ internal static partial class ReadBack
         {
             var before = open.Mismatches.Select(c => (c.Row, c.Field, c.ReadBack)).ToHashSet();
             var now = Mismatches.Select(c => (c.Row, c.Field, c.ReadBack)).ToHashSet();
+            var stillOpen = original.Mismatches.Where(c => before.Contains((c.Row, c.Field, c.ReadBack)) && !now.Contains((c.Row, c.Field, c.ReadBack))).ToArray();
             return this with
             {
-                Mismatches = [.. Mismatches, .. original.Mismatches.Where(c => before.Contains((c.Row, c.Field, c.ReadBack)) && !now.Contains((c.Row, c.Field, c.ReadBack)))],
+                Mismatches = [.. Mismatches, .. stillOpen],
+                // A correction CSI ignored leaves the open value in place. It is listed once, as what it is: still open.
+                NotApplied = [.. NotApplied.Where(c => !stillOpen.Any(o => (o.Row, o.Field) == (c.Row, c.Field)))],
                 MissingRows = [.. MissingRows.Union(original.MissingRows.Intersect(open.MissingRows))],
                 ReorderedRecords = [.. ReorderedRecords.Union(original.ReorderedRecords.Intersect(open.ReorderedRecords))]
             };
@@ -54,7 +60,7 @@ internal static partial class ReadBack
 
         /// <summary>Every submitted row is in the model with its values. CSI may have kept or added other rows.</summary>
         internal bool SubmittedRowsPresent => Mismatches.Length == 0 && MissingRows.Length == 0 && ReorderedRecords.Length == 0;
-        internal bool Verified => SubmittedRowsPresent && KeptRows.Length == 0 && AddedRows.Length == 0;
+        internal bool Verified => SubmittedRowsPresent && KeptRows.Length == 0 && AddedRows.Length == 0 && NotApplied.Length == 0;
     }
 
     internal static Result Compare(string tableKey, TableData before, TableData submitted, TableData actual, TableField[] fields)
@@ -72,10 +78,11 @@ internal static partial class ReadBack
         var rounded = new List<CellDifference>();
         var known = new List<CellDifference>();
         var mismatches = new List<CellDifference>();
+        var notApplied = new List<CellDifference>();
         foreach (var row in sent)
             if (pairs.TryGetValue(row, out var other))
                 foreach (var (difference, kind) in table.Differences(origin.GetValueOrDefault(row), row, other))
-                    (kind switch { Difference.Rounded => rounded, Difference.Known => known, _ => mismatches }).Add(difference);
+                    (kind switch { Difference.Rounded => rounded, Difference.Known => known, Difference.NotApplied => notApplied, _ => mismatches }).Add(difference);
 
         // Rows CSI left as they were are kept; rows with a new name are its own. A row that existed before
         // and came back with other values is neither: CSI changed something nobody submitted.
@@ -90,7 +97,7 @@ internal static partial class ReadBack
             else kept.Add(row.Label);
         }
 
-        // CSI sorts its lists by name. That moves whole records, so only rows that changed places within one count. Rows
+        // CSI lists records in its own order, often by name. That moves whole records, so only rows that changed places within one count. Rows
         // without a first column belong to the one above, so there the order of the whole table counts.
         bool orderMatters = Ordered.Contains(tableKey) || !OrderFree.Contains(tableKey) && !table.HasIdentifier(back);
         bool whole = Ordered.Contains(tableKey) || sent.Any(row => row.Cells[0].Length == 0);
@@ -108,7 +115,7 @@ internal static partial class ReadBack
                 previous = other.Index;
             }
         return new(rounded.ToArray(), known.ToArray(), mismatches.ToArray(), sent.Where(row => !pairs.ContainsKey(row)).Select(row => row.Name).ToArray(),
-            kept.ToArray(), added.ToArray(), orderMatters ? reordered.ToArray() : []) { ListedInOtherOrder = listMoved };
+            kept.ToArray(), added.ToArray(), orderMatters ? reordered.ToArray() : []) { ListedInOtherOrder = listMoved, NotApplied = notApplied.ToArray() };
     }
 
     // Per table, for large ones in which nothing fits, as after a wrong unit conversion. The rest is paired in order.
@@ -255,10 +262,12 @@ internal static partial class ReadBack
                     : touched ? null
                     : _keys[i] is "GUID" or "Color" && right.Length > 0 ? NewLabel
                     : Follows(_keys[i], edited, before!, sent, back) ? Recalculated : null;
-                string note = reason ?? (!touched ? Untouched : NotTaken + (before is not null && SameValue(before.Cells[i], right, _kinds[i]) ? OldStays
-                    : right.Length == 0 ? NothingStored : OtherStored)) + Factor(left, right);
+                // The cell is as it was before the import: nothing in the model changed, so there is nothing to approve.
+                bool ignored = reason is null && touched && before is not null && SameValue(before.Cells[i], right, _kinds[i]);
+                string note = reason ?? (ignored ? NotTaken + OldStays
+                    : (!touched ? Untouched : NotTaken + (right.Length == 0 ? NothingStored : OtherStored)) + Factor(left, right));
                 yield return (new(sent.Name, _keys[i], _units[i], left, right, note),
-                    reason is null ? Difference.Changed : reason is Rounding or Capitals ? Difference.Rounded : Difference.Known);
+                    ignored ? Difference.NotApplied : reason is null ? Difference.Changed : reason is Rounding or Capitals ? Difference.Rounded : Difference.Known);
             }
         }
 

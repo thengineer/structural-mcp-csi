@@ -24,10 +24,12 @@ reports that; it does not correct it.
 3. **Don't take responsibility for what CSI changes.** Sort every deviation; when in doubt, it is major:
    - **Numerics only** (numbers that agree to six digits, "snow" stored as "Snow"): accept and log it.
    - **Minor engineering change** (frame orientation normalized, unit mass adjusted to the unit
-     weight): flag it to the client with both values. Work continues.
-   - **Major engineering change** (changed Young's modulus, moved hinge, possible unit error, ignored
-     edit): the engineer must approve before the model can be edited, analyzed, designed or saved.
-     Closing and reopening must not get around this.
+     weight) **or an ignored edit** (the old value stays): flag it to the client with both values.
+     Work continues.
+   - **Major engineering change** (changed Young's modulus, moved hinge, possible unit error, an
+     edit replaced with CSI's own value): the model cannot be edited further, analyzed, designed
+     or saved until the client corrects it or the engineer approves it. Closing and reopening
+     must not get around this.
 
    If the model's state is unknown, the session is `Uncertain` and stays blocked.
 4. **Leave CSI defects alone; fix only our own use of the API.** Document a defect where it is

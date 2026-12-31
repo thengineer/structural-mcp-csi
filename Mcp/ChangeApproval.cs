@@ -5,7 +5,8 @@ namespace CsiMcp;
 
 /// <summary>
 /// Asks the user whether to keep what CSI did differently. The form comes from the server, so where the client
-/// shows forms, the agent can neither skip the question nor answer it.
+/// shows forms, the agent can neither skip the question nor answer it. The question comes with approve_changes and
+/// not with the import: most differences are the agent's own slips, which it corrects, or sit in a model it discards.
 /// </summary>
 public sealed class ChangeApproval
 {
@@ -53,6 +54,14 @@ public sealed class ChangeApproval
             ? (outcome, new("approved", $"{how}."))
             : ("chat_asked", new("open", "The open differences changed in the meantime. Call approve_changes again."));
     }
+
+    /// <summary>What the agent gets with the import result. Nobody has been asked yet.</summary>
+    internal static ApprovalResult AfterImport(OpenDifferences open) => new("open",
+        "The model is on hold: other edits, analysis, design and saving are refused until these differences are settled. " +
+        "If the submitted value was your own choice or slip, correct the same tables: read_database (ForEditing), then apply_database with a value CSI can store; " +
+        "importing what it stored now does not settle it. Tell the user every value you changed that way. " +
+        "If the user asked for the submitted value, or what CSI stored should stay, call approve_changes: it asks the user. Never decide for them. " +
+        $"Closing with saveChanges=false discards all unsaved changes.\n\n{open.Details}");
 
     /// <summary>What is refused until then, and the ways out other than an approval.</summary>
     private static string Hold(OpenDifferences open) => open.Tables.Length == 0

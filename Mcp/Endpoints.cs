@@ -121,16 +121,14 @@ public sealed class DatabaseTools(CsiSessions sessions, ChangeApproval approval)
             new(cases, combos, groups, envelope, valueFields, locationFields), cancellationToken), cancellationToken);
     }
 
-    [McpServerTool(Name = "apply_database", ReadOnly = false, Destructive = true), Description("Apply edited CSVs from this session's ForEditing export (same directory + tableKeys). Each CSV replaces its whole table: keep the exported rows and add or edit. Leaving existing rows out is refused unless deleteMissingRows=true (deletes them). Check errors + warnings. Server compares every value after import, also unedited ones. mismatches = major: user must approve, asked in a form, or approval.status open -> follow approval.message. knownChanges, tablesWithDifferences (rows CSI kept/added, see csiWarnings) = minor: tell the user with both values, judge if they matter; session stays usable. unverifiedTableKeys without mismatches = unknown state. ETABS user-coefficient seismic: define patterns first, IsAuto=No (Yes may silently skip rows); csi://knowledge/table-import-notes.")]
-    public async Task<TableApplyResult> ApplyDatabaseAsync(Guid sessionId, string directory, string[] tableKeys, McpServer server, bool deleteMissingRows = false, CancellationToken cancellationToken = default)
+    [McpServerTool(Name = "apply_database", ReadOnly = false, Destructive = true), Description("Apply edited CSVs from this session's ForEditing export (same directory + tableKeys). Each CSV replaces its whole table: keep the exported rows and add or edit. Leaving existing rows out is refused unless deleteMissingRows=true (deletes them). Check errors + warnings. Server compares every value after import, also unedited ones. mismatches = major: model on hold, follow approval.message. editsNotApplied = CSI kept the old value: tell the user. knownChanges, tablesWithDifferences (rows CSI kept/added, see csiWarnings) = minor: tell the user with both values, judge if they matter; session stays usable. unverifiedTableKeys without mismatches/editsNotApplied = unknown state. ETABS user-coefficient seismic: define patterns first, IsAuto=No (Yes may silently skip rows); csi://knowledge/table-import-notes.")]
+    public Task<TableApplyResult> ApplyDatabaseAsync(Guid sessionId, string directory, string[] tableKeys, bool deleteMissingRows = false, CancellationToken cancellationToken = default)
     {
         Requests(tableKeys);
-        var result = await sessions.InvokeAsync(sessionId, session => CsiTableExchange.ApplyDatabase(session, directory, tableKeys, cancellationToken, deleteMissingRows), cancellationToken);
-        if (result.Approval is null || await sessions.ToApproveAsync(sessionId, cancellationToken) is not { } open) return result;
-        return result with { Approval = (await approval.AskAsync(server, sessions, sessionId, open, false, cancellationToken)).Result };
+        return sessions.InvokeAsync(sessionId, session => CsiTableExchange.ApplyDatabase(session, directory, tableKeys, cancellationToken, deleteMissingRows), cancellationToken);
     }
 
-    [McpServerTool(Name = "approve_changes", ReadOnly = false, Destructive = true), Description("Ask the user to approve open differences after apply_database, or saving a model in unknown state (then close_model saveChanges=true). Server shows a form if client can. userApproved: true only after user agreed in chat to the question this server returned.")]
+    [McpServerTool(Name = "approve_changes", ReadOnly = false, Destructive = true), Description("Ask the user to keep open differences after apply_database, or to save a model in unknown state (then close_model saveChanges=true). Server shows a form if client can. userApproved: true only after user agreed in chat to the question this server returned.")]
     public async Task<ApprovalResult> ApproveChangesAsync(Guid sessionId, McpServer server, bool userApproved = false, CancellationToken cancellationToken = default)
     {
         if (await sessions.ToApproveAsync(sessionId, cancellationToken) is not { } open) return new("nothing_open", "Nothing is waiting for approval in this session.");

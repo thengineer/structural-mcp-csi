@@ -18,7 +18,10 @@ public sealed record SkippedImportRows(string TableKey, string[] MissingNames, i
 public sealed record TableApplyResult(int ReturnCode, int FatalErrors, int Errors, int Warnings,
     int InformationMessages, string ImportLogPath, string[] VerifiedTableKeys, string[] UnverifiedTableKeys, SkippedImportRows[]? SkippedRows = null,
     TableDifference[]? TablesWithDifferences = null, string[]? CsiWarnings = null,
-    TableMismatch[]? Mismatches = null, TableAdjustments[]? KnownChanges = null, ApprovalResult? Approval = null);
+    TableMismatch[]? Mismatches = null, TableAdjustments[]? KnownChanges = null, ApprovalResult? Approval = null,
+    TableEditsNotApplied[]? EditsNotApplied = null);
+/// <summary>Edits CSI ignored: these cells still hold the value from before the import. The import log lists every cell.</summary>
+public sealed record TableEditsNotApplied(string TableKey, int CellCount, CellDifference[] Cells);
 /// <summary>approved, declined or open: whether the user accepted what CSI did differently, and what to do next.</summary>
 public sealed record ApprovalResult(string Status, string Message);
 /// <summary>One cell that came back other than submitted, and why, as far as known.</summary>

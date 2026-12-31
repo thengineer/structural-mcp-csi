@@ -124,9 +124,9 @@ public class TableExchangeTests : IDisposable
             File.WriteAllText(exports[1].CsvPath, "Name\r\nSouth\r\n");
             _partialApply = true;
             CsiSessions.Recorded(_session, s => CsiTableExchange.ApplyDatabase(s, _folder.FullName, keys));
-            Assert.Equal("not_verified", call.Facts!.Result);
+            Assert.Equal("edits_not_applied", call.Facts!.Result);
             Assert.Equal(["Second"], call.Facts.NotVerified!);
-            Assert.Equal(ModelIntegrity.NeedsApproval, call.ModelState);
+            Assert.Equal(ModelIntegrity.Modified, call.ModelState);
         }
         finally { ToolCall.Current = null; }
     }
@@ -146,7 +146,7 @@ public class TableExchangeTests : IDisposable
     }
 
     [Fact]
-    public void APartialApplyNeedsApprovalEvenWithSuccessfulReturnCode()
+    public void ATableCsiDidNotApplyIsReportedAndWorkGoesOn()
     {
         string[] keys = ["First", "Second"];
         var exports = CsiTableExchange.ReadDatabase(_session, _folder.FullName, keys, TableReadMode.ForEditing);
@@ -157,12 +157,17 @@ public class TableExchangeTests : IDisposable
         Assert.Equal(0, result.ReturnCode);
         Assert.Equal(new[] { "First" }, result.VerifiedTableKeys);
         Assert.Equal(new[] { "Second" }, result.UnverifiedTableKeys);
-        Assert.Equal(ModelIntegrity.NeedsApproval, _session.Integrity);
-        Assert.Contains(result.ImportLogPath, _session.IntegrityDetail);
-        Assert.Contains("- South, Name: South → B (CSI did not take the edited value; the old value stays)", result.Approval!.Message);
-        var mismatch = Assert.Single(result.Mismatches!);
-        Assert.Equal("Second", mismatch.TableKey);
-        Assert.Contains("South", File.ReadAllText(result.ImportLogPath));
+        // The second table is as it was before the import. That is a known state and nothing to approve.
+        var ignored = Assert.Single(result.EditsNotApplied!);
+        Assert.Equal(("Second", 1), (ignored.TableKey, ignored.CellCount));
+        var cell = Assert.Single(ignored.Cells);
+        Assert.Equal(("Name", "South", "B", ReadBack.NotTaken + ReadBack.OldStays), (cell.Field, cell.Submitted, cell.ReadBack, cell.Note));
+        Assert.Null(result.Mismatches);
+        Assert.Null(result.Approval);
+        Assert.Equal(ModelIntegrity.Modified, _session.Integrity);
+        Assert.Null(_session.IntegrityDetail);
+        _session.RequireEditAccess();
+        Assert.Contains("'Second': NOT APPLIED South, Name: submitted 'South', read back 'B'", File.ReadAllText(result.ImportLogPath));
         Assert.Throws<McpException>(() => CsiTableExchange.ApplyDatabase(_session, _folder.FullName, keys));
         Assert.Equal(1, _applies);
     }
@@ -176,6 +181,11 @@ public class TableExchangeTests : IDisposable
         Assert.Equal("open", result.Approval!.Status);
         Assert.Contains("[kip/in]: 2.5 → 2500 (", result.Approval.Message);
         Assert.Contains("unit conversion", result.Approval.Message);
+        // The import result asks nobody yet: the agent corrects what it can, and approve_changes asks the user.
+        Assert.StartsWith("The model is on hold", result.Approval.Message);
+        Assert.Contains("call approve_changes: it asks the user", result.Approval.Message);
+        Assert.DoesNotContain("Keep these values?", result.Approval.Message);
+        Assert.False(_session.ToApprove()!.AskedInChat);
         // Nothing that changes or saves the model goes through, above all not saving it and opening it again.
         foreach (Action refused in new Action[] { () => _session.RequireEditAccess(), () => _session.RunAnalysis(), () => _session.Save(), () => _session.Close(true),
             () => _session.Close(), () => CsiTableExchange.ReadDatabase(_session, _folder.FullName, ["Second"], TableReadMode.ForEditing) })
@@ -184,6 +194,14 @@ public class TableExchangeTests : IDisposable
         // Importing the wrong value again verifies in itself, but does not settle it.
         CsiTableExchange.ReadDatabase(_session, _folder.FullName, keys, TableReadMode.ForEditing);
         var again = CsiTableExchange.ApplyDatabase(_session, _folder.FullName, keys);
+        Assert.Equal(ModelIntegrity.NeedsApproval, _session.Integrity);
+        Assert.Contains("2.5 → 2500", again.Approval!.Message);
+
+        // A correction CSI ignores does not settle it either.
+        _afterApply = () => _live["First"] = "2500";
+        var ignored = CsiTableExchange.ReadDatabase(_session, _folder.FullName, keys, TableReadMode.ForEditing);
+        File.WriteAllText(ignored[0].CsvPath, "Name\r\n3\r\n");
+        again = CsiTableExchange.ApplyDatabase(_session, _folder.FullName, keys);
         Assert.Equal(ModelIntegrity.NeedsApproval, _session.Integrity);
         Assert.Contains("2.5 → 2500", again.Approval!.Message);
 

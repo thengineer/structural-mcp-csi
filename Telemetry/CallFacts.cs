@@ -13,7 +13,7 @@ internal sealed record CallFacts(string Result, string[]? DesignResults = null, 
     internal static readonly FrozenSet<string> Results = new[]
     {
         "completed", "completed_with_diagnostics", "completed_with_api_error", "incomplete", "unverified", // analysis
-        "verified", "csi_differences", "not_verified", "csi_errors",                                       // table edits
+        "verified", "csi_differences", "edits_not_applied", "not_verified", "csi_errors",                  // table edits
         "rows", "some_empty", "all_empty",                                                                 // table exports
         "no_results", "failed",                                                                            // design, with completed
         "saved", "not_saved", "read_only", "csi_exited",                                                   // closing a model
@@ -44,7 +44,9 @@ internal sealed record CallFacts(string Result, string[]? DesignResults = null, 
         }),
         TableApplyResult apply => new(
             apply.ReturnCode != 0 || apply.FatalErrors > 0 || apply.Errors > 0 ? "csi_errors"
-                : apply.UnverifiedTableKeys.Length > 0 ? "not_verified"
+                : apply.UnverifiedTableKeys.Except((apply.EditsNotApplied ?? []).Select(t => t.TableKey)).Any() || apply.Mismatches is { Length: > 0 } ? "not_verified"
+                // CSI ignored an edit and the old value stays: known, but not what was asked for.
+                : apply.EditsNotApplied is { Length: > 0 } ? "edits_not_applied"
                 : apply.TablesWithDifferences is { Length: > 0 } ? "csi_differences" : "verified",
             CsiWarnings: apply.Warnings > 0 || apply.CsiWarnings is { Length: > 0 },
             NotVerified: apply.UnverifiedTableKeys,

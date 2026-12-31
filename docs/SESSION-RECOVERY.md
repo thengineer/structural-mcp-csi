@@ -16,7 +16,7 @@ Cancelled table exports can leave already completed CSVs in their destination fo
 | --- | --- |
 | `Ready` | No modification has been recorded since opening or creating the model. |
 | `Modified` | A session operation applied changes without detecting an integrity issue. This is not a disk-dirty flag: CSI analysis can save automatically. |
-| `NeedsApproval` | CSI made a major change that a table import did not ask for, and the user has not approved it yet. See below. |
+| `NeedsApproval` | CSI made a major change that a table import did not ask for. It is neither corrected nor approved by the user yet. See below. |
 | `Uncertain` | A mutation, read-back, rollback, or settings restoration failed and the resulting state could not be established. |
 
 `isStale` on `list_sessions` identifies an exited owned process. Close a stale
@@ -34,31 +34,35 @@ available, except operations that need to change settings or stage table edits.
 
 After a table import, the server reads every imported table back and compares all of its
 values with what was submitted, including those nobody edited. Each difference has one of
-three levels:
+these levels:
 
 | Level | Differences | What happens |
 | --- | --- | --- |
-| Numerics | The same number written differently (`1.20` and `1.2`), numbers that agree to six digits, other capitalization (`snow` and `Snow`), a list sorted by name | Accepted. All but the first are written to the import log |
+| Numerics | The same number written differently (`1.20` and `1.2`), numbers that agree to six digits, other capitalization (`snow` and `Snow`), a list in another order | Accepted. All but the first are written to the import log |
 | Minor | Shear modulus and unit mass that agree with the other values in the row, new colors and internal IDs, filled-in empty cells, a value submitted on every row of a record that CSI shows on its first row only, such as the damping of a spectrum (`knownChanges`); rows CSI kept because they are in use, or added on its own (`tablesWithDifferences`) | Flagged with the values. Tell the user and judge whether it matters. The session stays usable |
-| Major | Any other changed value, a possible unit error, an ignored edit, missing rows, another order of stories or of the rows within one record, such as the points of a curve or the layers of a wall (`mismatches`) | The user has to approve |
+| Not applied | An edit CSI ignored: the cell still holds the value from before the import (`editsNotApplied`) | Reported with both values. The model did not change there, so nothing needs approval and the session stays usable. The table counts as not verified. Tell the user the edit is not in the model |
+| Major | Any other changed value, a possible unit error, an edit CSI replaced with a value of its own, missing rows, another order of stories or of the rows within one record, such as the points of a curve or the layers of a wall (`mismatches`) | The model is on hold until this is corrected or the user approves |
 
-`approval` in the result says where this stands. Where the client can show forms, the
-server asks the user directly and waits up to 10 minutes: Accept keeps what CSI stored,
-Decline does not. Otherwise, or when the client ends the call before the user answered, it
-returns the question: show it word for word
-and call `approve_changes` with `userApproved: true` only after the user agreed. The server
-cannot check that an agent really asked. An approval is written to the import log and covers
-only the differences in that question.
+After a major difference the session is `NeedsApproval`: reading works, but editing, analysis,
+design and saving are refused, also when closing. `approval.message` in the result lists the
+differences. Nobody is asked yet, because most of them are the agent's own slips, such as a
+word CSI does not know. There are three ways out:
 
-Until then the session is `NeedsApproval`: reading works, but editing, analysis, design and
-saving are refused, also when closing. There are three ways out:
-
-- The user approves.
 - Correct the same tables: `read_database` with `ForEditing`, then `apply_database`. This needs
   no approval. The result is compared with the first import, so a wrong value that is still
-  there stays open, also when it is submitted again as CSI stored it.
-- Ask the user, then `close_model` with `saveChanges: false`. This also discards all other
-  unsaved changes.
+  there stays open, also when it is submitted again as CSI stored it or when CSI ignores the
+  correction. Tell the user every value that was changed to get the import accepted.
+- Call `approve_changes` if the user asked for the submitted value, or if what CSI stored
+  should stay. The user decides, not the agent.
+- A model nobody needs is closed with `close_model` and `saveChanges: false`. This also
+  discards all other unsaved changes, so ask the user first if there are any.
+
+`approve_changes` asks the user. Where the client can show forms, the server asks directly
+and waits up to 10 minutes: Accept keeps what CSI stored, Decline does not. Otherwise, or
+when the client ends the call before the user answered, it returns the question: show it
+word for word and call `approve_changes` with `userApproved: true` only after the user
+agreed. The server cannot check that an agent really asked. An approval is written to the
+import log and covers only the differences in that question.
 
 A value nobody edited, or a factor such as 1000, points to a problem in the CSI program:
 check it there before approving.

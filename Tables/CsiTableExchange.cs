@@ -179,6 +179,7 @@ internal static class CsiTableExchange
             var differences = new List<TableDifference>();
             var adjusted = new List<TableAdjustments>();
             var mismatches = new List<TableMismatch>();
+            var notApplied = new List<TableEditsNotApplied>();
             bool allRead = true;
             foreach (var item in pending)
             {
@@ -192,6 +193,7 @@ internal static class CsiTableExchange
                         open.Add(first is null ? new(item.Key, item.Before, item.Data, item.Fields, check) : first with { Check = check });
                     foreach (var cell in check.Rounded.Concat(check.Known)) logFile.WriteLine($"'{item.Key}': {Line(cell)}");
                     foreach (var cell in check.Mismatches) logFile.WriteLine($"'{item.Key}': MISMATCH {Line(cell)}");
+                    foreach (var cell in check.NotApplied) logFile.WriteLine($"'{item.Key}': NOT APPLIED {Line(cell)}");
                     if (check.ListedInOtherOrder) logFile.WriteLine($"'{item.Key}': the list came back in another order.");
                     if (check.Known.Length > 0) adjusted.Add(Shown(item.Key, check.Known));
                     if (check.Verified)
@@ -201,11 +203,21 @@ internal static class CsiTableExchange
                     }
                     logFile.WriteLine($"Read-back differs for '{item.Key}' (submitted {item.Data.RowCount}, read back {actual.RowCount} rows).");
                     // Rows CSI kept or added on its own leave a known state: every submitted row is in the model.
-                    if (check.SubmittedRowsPresent)
+                    if (check.KeptRows.Length + check.AddedRows.Length > 0 && check.SubmittedRowsPresent)
                     {
                         logFile.WriteLine($"All submitted rows are present. CSI kept {check.KeptRows.Length} row(s) the edit left out: {string.Join(", ", check.KeptRows)}. " +
                             $"CSI added {check.AddedRows.Length} row(s): {string.Join(", ", check.AddedRows)}.");
                         differences.Add(new(item.Key, Capped(Counted(check.KeptRows), 10, ""), Capped(Counted(check.AddedRows), 10, "")));
+                    }
+                    // An edit CSI ignored leaves a known state too, the one from before. The table is not as submitted, so it does not verify.
+                    if (check.NotApplied.Length > 0)
+                    {
+                        logFile.WriteLine($"CSI did not apply {check.NotApplied.Length} edit(s) in '{item.Key}'. These cells hold the values from before the import.");
+                        notApplied.Add(new(item.Key, check.NotApplied.Length, check.NotApplied.Take(ShownCells).ToArray()));
+                    }
+                    if (check.SubmittedRowsPresent)
+                    {
+                        if (check.NotApplied.Length > 0) unverified.Add(item.Key);
                         continue;
                     }
                     if (check.MissingRows.Length > 0) logFile.WriteLine($"Submitted rows not in the model: {string.Join(", ", check.MissingRows)}.");
@@ -257,13 +269,14 @@ internal static class CsiTableExchange
             {
                 var question = OpenDifferences.InTables(session.Product, open.ToArray(), logPath);
                 session.AwaitApproval(question);
-                approval = new("open", question.Question);
+                approval = ChangeApproval.AfterImport(question);
             }
             else if (outcomeKnown) session.MarkModified();
             var messages = ImportWarnings(log);
             return new(code, fatal, errors, warnings, info, logPath, verified.ToArray(), unverified.ToArray(), skipped.ToArray(),
                 differences.Count > 0 ? differences.ToArray() : null, messages.Length > 0 ? Capped(messages, 20, " in the import log") : null,
-                mismatches.Count > 0 ? mismatches.ToArray() : null, adjusted.Count > 0 ? adjusted.ToArray() : null, approval);
+                mismatches.Count > 0 ? mismatches.ToArray() : null, adjusted.Count > 0 ? adjusted.ToArray() : null, approval,
+                notApplied.Count > 0 ? notApplied.ToArray() : null);
         }
         finally
         {
