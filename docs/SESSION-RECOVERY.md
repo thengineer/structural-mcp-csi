@@ -59,15 +59,48 @@ Explicitly specify `saveChanges` for the current model and the new open mode.
 Old editing exports and analysis diagnostics are invalidated. Upgrades still
 require the existing `open_model` confirmation workflow.
 
-Set `STRUCTURAL_MCP_CSI_MAX_INSTANCES` to a positive integer (default `3`) to limit the
-number of CSI application processes across products. structural-mcp-csi serializes launches
-across servers in the Windows logon session and refuses additional launches when
-the cap is reached. Manually launched or orphaned CSI processes also count while
-running; exited processes do not consume a slot. The server never kills an
-unidentified process to free a slot.
+## Limit of running CSI programs
+
+The server starts a CSI program only while fewer than 3 programs of the same product and
+major version (for example ETABS 23, or SAP2000 27) are running. Otherwise `open_model` and
+the `new_*` tools fail with `instance_limit` and list the process IDs that count.
+
+Why 3: a license seat belongs to one major product version and covers 3 running programs
+of it. A further one takes another seat, which may leave a colleague without one.
+
+What counts:
+
+- every running program of that product and major version, including windows the user
+  opened by hand and programs left over from a failed start: they occupy the same seat;
+- a program whose version Windows does not let the server read (shown as "version
+  unknown") counts for its product;
+- other products and other major versions do not count, nor do programs that have exited.
+
+The server never closes a program it did not start to make room. Close one, or reuse an
+existing session with `switch_model`.
+
+To change the limit, ask the user first, then run once in PowerShell (here: 6 programs
+per product version):
+
+```powershell
+[Environment]::SetEnvironmentVariable('STRUCTURAL_MCP_CSI_MAX_INSTANCES', '6', 'User')
+```
+
+This is a Windows user setting: it is permanent and applies to the next model opened,
+without restarting the client or the server. Use `$null` instead of `'6'` to return to the
+default. A value set in the client's MCP configuration is used only when the user setting
+is absent. Launches are still started one at a time across all servers in the Windows
+logon session.
 
 Normal ReadWrite sessions continue to save by default on close. ReadOnly and
 ReadOnlyWithAnalysis sessions cannot explicitly save through `close_model`.
+
+After CSI confirms the close, `close_model` waits up to 15 seconds for the program's
+process to end; normally that takes 1 to 2 seconds. If it is still running, the result has
+`programExited: false` and a `warning` with the process ID. The session is closed and the
+model was saved or not as requested, but the process still counts toward the limit of
+running programs and may keep the model file locked. The server does not end it: tell the
+user, who can look at it in Task Manager and decide.
 
 On server shutdown, pending requests are cancelled and cleanup is scheduled after
 any active call. If cleanup cannot complete within 10 seconds, shutdown reports the

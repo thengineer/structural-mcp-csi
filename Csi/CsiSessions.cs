@@ -149,7 +149,7 @@ public sealed class CsiSessions : IDisposable
             CsiSession.Check(application.ApplicationStart(units, visible, ""), $"Start {installation.Id}"));
 
     private Guid Launch(Installation installation, string path, OpenMode mode, bool visible, Action<cOAPI, LaunchTrace> loadModel, bool justSaved = false) =>
-        InstanceLimit.Launch(() =>
+        InstanceLimit.Launch(installation, () =>
         {
             using var launch = new LaunchTrace($"{ToolCall.Current?.Tool} {installation.Id} {installation.ExecutableVersion} '{path}' " +
                 $"{mode}, {(visible ? "visible" : "hidden")}, running CSI programs: {InstanceLimit.Running()}");
@@ -195,7 +195,7 @@ public sealed class CsiSessions : IDisposable
             }, "Could not close failed session");
             if (failure is OperationCanceledException) throw;
             var remaining = ProductPids(installation.Product).Except(priorPids).ToArray();
-            string recovery = remaining.Length == 0 ? "" : $" Possible residual {installation.Product} processes: {string.Join(", ", remaining)}. Inspect and close only the failed instance; running processes still count toward the instance limit.";
+            string recovery = remaining.Length == 0 ? "" : $" Possible residual {installation.Product} processes: {string.Join(", ", remaining)}. Inspect and close only the failed instance; running processes still count toward the limit of programs per product version.";
             string code = ToolErrors.Code(failure), reason = ToolErrors.Text(failure);
             if (exited)
             {
@@ -322,19 +322,58 @@ public sealed class CsiSessions : IDisposable
         if (ToolCall.Current is { } call) call.Facts = new(saved ? "saved" : mode == OpenMode.ReadWrite ? "not_saved" : "read_only");
     }
 
-    public Task CloseAsync(Guid sessionId, bool? saveChanges = null, CancellationToken cancellationToken = default) => _sta.InvokeAsync(() =>
+    /// <summary>How long close_model waits for the program to end. A normal exit takes 1 to 2 seconds.</summary>
+    internal static readonly TimeSpan ExitWait = TimeSpan.FromSeconds(15);
+
+    public async Task<CloseResult> CloseAsync(Guid sessionId, bool? saveChanges = null, CancellationToken cancellationToken = default)
     {
-        var session = Get(sessionId);
-        if (!session.IsStale)
+        var (session, saved, alreadyExited) = await _sta.InvokeAsync(() =>
         {
-            try { session.Close(saveChanges); }
-            catch { RecordState(session); throw; }
-            RecordClosed(session.Mode, saveChanges ?? session.Mode == OpenMode.ReadWrite);
+            var session = Get(sessionId);
+            bool stale = session.IsStale, saved = false;
+            if (!stale)
+            {
+                saved = saveChanges ?? session.Mode == OpenMode.ReadWrite;
+                try { session.Close(saveChanges); }
+                catch { RecordState(session); throw; }
+                RecordClosed(session.Mode, saved);
+            }
+            else if (saveChanges == true) throw new McpException("session_exited: Cannot save an exited CSI process. Close with saveChanges false to remove the stale session.");
+            else if (ToolCall.Current is { } call) call.Facts = new("csi_exited");
+            _sessions.Remove(sessionId);
+            return (session, saved, stale);
+        }, cancellationToken).ConfigureAwait(false);
+        if (alreadyExited) return new(false, session.ProcessId, true);
+        // A success code from CSI does not prove that the program ended. Wait off the CSI thread, so other sessions stay usable.
+        if (session.ProcessId == 0)
+            return new(saved, null, null, $"The session is closed, but the server could not tell which {session.Product} process belonged to it, so it did not check that the program ended.");
+        var watch = Stopwatch.StartNew();
+        bool exited = await Exited(() => session.IsStale, ExitWait, TimeSpan.FromMilliseconds(200), cancellationToken).ConfigureAwait(false);
+        if (exited)
+        {
+            if (watch.Elapsed > TimeSpan.FromSeconds(5))
+                LocalLog.Default.Write($"CLOSE {session.InstallationId} process {session.ProcessId} ended {watch.Elapsed.TotalSeconds:F0} s after CSI confirmed the close");
+            return new(saved, session.ProcessId, true);
         }
-        else if (saveChanges == true) throw new McpException("session_exited: Cannot save an exited CSI process. Close with saveChanges false to remove the stale session.");
-        else if (ToolCall.Current is { } call) call.Facts = new("csi_exited");
-        return _sessions.Remove(sessionId);
-    }, cancellationToken);
+        LocalLog.Default.Write($"CLOSE {session.InstallationId} process {session.ProcessId} still running {ExitWait.TotalSeconds:F0} s after CSI confirmed the close, running CSI programs: {InstanceLimit.Running()}");
+        return new(saved, session.ProcessId, false, StillRunning(session.Product, session.ProcessId, saved));
+    }
+
+    internal static string StillRunning(string product, int processId, bool saved) =>
+        $"{product} confirmed the close, but its process {processId} was still running {ExitWait.TotalSeconds:F0} s later. " +
+        $"The session is closed and the model was {(saved ? "saved" : "not saved")}. While the process runs it counts toward the limit of running programs " +
+        "and may keep the model file locked. The server does not end it: tell the user, who can check it in Task Manager.";
+
+    internal static async Task<bool> Exited(Func<bool> hasExited, TimeSpan timeout, TimeSpan interval, CancellationToken cancellationToken = default)
+    {
+        var watch = Stopwatch.StartNew();
+        while (!hasExited())
+        {
+            if (watch.Elapsed >= timeout) return false;
+            await Task.Delay(interval, cancellationToken).ConfigureAwait(false);
+        }
+        return true;
+    }
 
     public Task ShowForRecoveryAsync(Guid sessionId, CancellationToken cancellationToken = default) => _sta.InvokeAsync(() =>
     {
