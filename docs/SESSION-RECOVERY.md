@@ -95,6 +95,13 @@ logon session.
 Normal ReadWrite sessions continue to save by default on close. ReadOnly and
 ReadOnlyWithAnalysis sessions cannot explicitly save through `close_model`.
 
+After CSI confirms the close, `close_model` waits up to 15 seconds for the program's
+process to end; normally that takes 1 to 2 seconds. If it is still running, the result has
+`programExited: false` and a `warning` with the process ID. The session is closed and the
+model was saved or not as requested, but the process still counts toward the limit of
+running programs and may keep the model file locked. The server does not end it: tell the
+user, who can look at it in Task Manager and decide.
+
 On server shutdown, pending requests are cancelled and cleanup is scheduled after
 any active call. If cleanup cannot complete within 10 seconds, shutdown reports the
 timeout to stderr rather than waiting indefinitely. CSI processes are not forcibly

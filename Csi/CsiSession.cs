@@ -14,6 +14,8 @@ public sealed record ModelInfo(Guid SessionId, string ModelPath, string Installa
     OpenMode Mode, ModelUnits Units, bool IsLocked, AnalysisCaseStatus[] Cases, string[]? StoryNames,
     ModelIntegrity Integrity = ModelIntegrity.Ready, string? IntegrityDetail = null);
 public sealed record UnlockResult(bool Changed, bool IsLocked);
+/// <summary>ProgramExited is null when the server could not tell which process belonged to the session.</summary>
+public sealed record CloseResult(bool Saved, int? ProcessId, bool? ProgramExited, string? Warning = null);
 
 internal sealed class CsiSession(cOAPI application, Installation installation, string modelPath, OpenMode mode, int processId)
 {

@@ -96,6 +96,22 @@ public class PendingFeedbackTests
     }
 
     [Fact]
+    public async Task ClosingWaitsForTheProgramToEndAndSaysWhenItDoesNot()
+    {
+        var interval = TimeSpan.FromMilliseconds(5);
+        Assert.True(await CsiSessions.Exited(() => true, TimeSpan.Zero, interval));
+        int asked = 0;
+        Assert.True(await CsiSessions.Exited(() => ++asked >= 3, TimeSpan.FromSeconds(10), interval));
+        Assert.Equal(3, asked);
+        Assert.False(await CsiSessions.Exited(() => false, TimeSpan.FromMilliseconds(30), interval));
+
+        string warning = CsiSessions.StillRunning("SAP2000", 8620, saved: false);
+        Assert.Contains("process 8620 was still running 15 s later", warning);
+        Assert.Contains("the model was not saved", warning);
+        Assert.Contains("does not end it", warning);
+    }
+
+    [Fact]
     public void InstanceCapErrorNamesTheProgramsAndHowToChangeTheCap()
     {
         string message = InstanceLimit.LimitReached([new("ETABS", 23, 4120), new("ETABS", null, 5388), new("ETABS", 23, 6012)], "ETABS", 23, 3);

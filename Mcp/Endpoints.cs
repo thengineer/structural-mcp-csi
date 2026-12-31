@@ -97,8 +97,8 @@ public sealed class ModelTools(CsiSessions sessions)
     public Task<string> TakeScreenshotAsync(Guid sessionId, string pngPath, CancellationToken cancellationToken = default) =>
         sessions.InvokeAsync(sessionId, session => session.TakeScreenshot(pngPath, cancellationToken), cancellationToken);
 
-    [McpServerTool(Name = "close_model", ReadOnly = false, Destructive = true), Description("Close owned session. Default: ReadWrite saves, read-only modes don't. Integrity Uncertain: inspect, then explicit saveChanges true (accept state, ReadWrite only) or false (discard unsaved; prior solver saves stay).")]
-    public Task CloseModelAsync(Guid sessionId, bool? saveChanges = null, CancellationToken cancellationToken = default) => sessions.CloseAsync(sessionId, saveChanges, cancellationToken);
+    [McpServerTool(Name = "close_model", ReadOnly = false, Destructive = true), Description("Close owned session. Default: ReadWrite saves, read-only modes don't. Integrity Uncertain: inspect, then explicit saveChanges true (accept state, ReadWrite only) or false (discard unsaved; prior solver saves stay). Waits up to 15 s for the program to end; programExited false + warning = process still running: tell user, do not end it.")]
+    public Task<CloseResult> CloseModelAsync(Guid sessionId, bool? saveChanges = null, CancellationToken cancellationToken = default) => sessions.CloseAsync(sessionId, saveChanges, cancellationToken);
 
     [McpServerTool(Name = "show_model_for_recovery", ReadOnly = false, Destructive = false), Description("Show owned CSI window for manual inspection/recovery. No save; integrity unchanged.")]
     public Task ShowModelForRecoveryAsync(Guid sessionId, CancellationToken cancellationToken = default) => sessions.ShowForRecoveryAsync(sessionId, cancellationToken);
