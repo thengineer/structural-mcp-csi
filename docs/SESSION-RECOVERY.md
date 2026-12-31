@@ -38,8 +38,8 @@ these levels:
 
 | Level | Differences | What happens |
 | --- | --- | --- |
-| Numerics | The same number written differently (`1.20` and `1.2`), numbers that agree to six digits, other capitalization (`snow` and `Snow`), a list in another order | Accepted. All but the first are written to the import log |
-| Minor | Shear modulus and unit mass that agree with the other values in the row, new colors and internal IDs, filled-in empty cells, a value submitted on every row of a record that CSI shows on its first row only, such as the damping of a spectrum (`knownChanges`); rows CSI kept because they are in use, or added on its own (`tablesWithDifferences`) | Flagged with the values. Tell the user and judge whether it matters. The session stays usable |
+| Numerics | The same number written differently (`1.20` and `1.2`), numbers that agree to six digits, other capitalization (`snow` and `Snow`), a list in another order, internal IDs (`GUID`) | Accepted. All but the first are written to the import log |
+| Minor | Shear modulus and unit mass that agree with the other values in the row, new colors, filled-in empty cells, a value submitted on every row of a record that CSI shows on its first row only, such as the damping of a spectrum (`knownChanges`); rows CSI kept because they are in use, or added on its own (`tablesWithDifferences`) | Flagged with the values. Tell the user and judge whether it matters. The session stays usable |
 | Not applied | An edit CSI ignored: the cell still holds the value from before the import (`editsNotApplied`) | Reported with both values. The model did not change there, so nothing needs approval and the session stays usable. The table counts as not verified. Tell the user the edit is not in the model |
 | Major | Any other changed value, a possible unit error, an edit CSI replaced with a value of its own, missing rows, another order of stories or of the rows within one record, such as the points of a curve or the layers of a wall (`mismatches`) | The model is on hold until this is corrected or the user approves |
 

@@ -161,6 +161,10 @@ public sealed class CatalogEndpoints(TableCatalog catalog, CsiSessions sessions)
         Adapt the direction flags, eccentricity, story names and coefficients to the model; the numbers are illustrative, not an engineering recommendation. The full example has not been live-verified. Verify imports by reading them back; missing pattern names are reported in skippedRows.
 
         ETABS `Group Assignments` uses ObjectType=Line for frame objects, not Frame or Beam.
+
+        ## GUID columns
+
+        A GUID is the program's internal ID of a row, in ETABS and in SAP2000. It says nothing about the model. Leave the column as exported, leave it empty in new rows, and never write or change one: the program fills it in and may replace it. The server uses GUIDs to match rows and does not report differences in them; the import log lists them.
         """;
     [McpServerTool(Name = "list_installations", ReadOnly = true, Destructive = false), Description("Installed CSI products: installation IDs, releases, executable versions.")]
     public static InstallationInfo[] ListInstallations() => Installation.List();

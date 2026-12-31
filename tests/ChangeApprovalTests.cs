@@ -142,7 +142,8 @@ public class ChangeApprovalTests
         Assert.Contains("C1, E1 [ksi]: 3600 → 3600000 (the edit did not change this value; it is 1000 times", lines[2]);
         Assert.Contains("C1, A1 [1/F]: 0.5 → 0.6", lines[3]);
         Assert.Contains("import.log", open.Question);
-        Assert.Equal(2, check.Known.Length);
+        Assert.Empty(check.Known);
+        Assert.Equal(2, check.Rounded.Count(c => c.Field == "GUID"));
         Assert.DoesNotContain("GUID", open.Question);
     }
 }

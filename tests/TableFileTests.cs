@@ -96,23 +96,23 @@ public class TableFileTests
 
     private static (int, string) LeftOut(TableData current, TableData submitted)
     {
-        var (count, labels, _) = CsiTableExchange.RowsLeftOut(current, submitted);
+        var (count, labels) = CsiTableExchange.RowsLeftOut(current, submitted);
         return (count, string.Join(",", labels));
     }
 
     [Fact]
-    public void ARowLeftOutByItsGuidIsNotReportedAsIfItsNameWereMissing()
+    public void ARowWhoseGuidIsGoneOrRewrittenIsStillThereUnderItsName()
     {
-        // ETABS 23.3.2: an agent kept the name of the only row and wrote a GUID of its own. The error named the row, which was in the file.
-        TableData current = new(["Name", "Color", "GUID"], 1, ["CORE", "Blue", "g-etabs"]), submitted = new(["Name", "Color", "GUID"], 1, ["CORE", "Blue", "g-own"]);
-        var (count, labels, identifier) = CsiTableExchange.RowsLeftOut(current, submitted);
-        Assert.Equal((1, "CORE", "GUID"), (count, Assert.Single(labels), identifier));
-        string message = CsiTableExchange.LeftOutText(count, labels, identifier);
-        Assert.StartsWith("the CSV leaves out 1 existing row (CORE), which would delete it. This table's rows are identified by GUID, not by name:", message);
-        Assert.EndsWith("or set deleteMissingRows=true to delete.", message);
-        // Without an identifier only the number of rows is compared, and the message says nothing about one.
-        var names = CsiTableExchange.RowsLeftOut(new(["Name"], 2, ["A", "B"]), new(["Name"], 1, ["A"]));
-        Assert.Null(names.Identifier);
-        Assert.DoesNotContain("identified", CsiTableExchange.LeftOutText(names.Count, names.Labels, names.Identifier));
+        // ETABS 23.3.2: an agent kept the name of the only row and wrote a GUID of its own. The import was refused for leaving that row out.
+        static TableData Piers(params string[][] rows) => new(["Name", "Color", "GUID"], rows.Length, rows.SelectMany(row => row).ToArray());
+        var current = Piers(["CORE", "Blue", "g-1"], ["WEST", "Red", "g-2"]);
+        Assert.Equal(0, LeftOut(current, Piers(["CORE", "Blue", "g-own"], ["WEST", "Red", ""])).Item1);
+        // A row whose name is gone as well is left out.
+        Assert.Equal((1, "WEST"), LeftOut(current, Piers(["CORE", "Blue", ""], ["EAST", "Red", ""])));
+        // A renamed row keeps its GUID and is no new row that could stand in for another one.
+        Assert.Equal((1, "WEST"), LeftOut(current, Piers(["WEST", "Blue", "g-1"])));
+        // Where names repeat, as the tower of each story does, a name cannot stand in for a row.
+        var stories = Piers(["T1", "Story1", "g-1"], ["T1", "Story2", "g-2"]);
+        Assert.Equal(2, LeftOut(stories, Piers(["T1", "Story3", ""])).Item1);
     }
 }

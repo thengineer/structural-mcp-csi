@@ -140,7 +140,7 @@ public class ReadBackTests
         string[] snow = ["snow", "snow", "0", ""];
         var check = Compare(Patterns, [Dead], [Dead, snow], [["Snow", "Snow", "0", "g-new"], Dead]);
         Assert.True(check.Verified);
-        Assert.Equal([ReadBack.Capitals, ReadBack.Capitals], check.Rounded.Select(c => c.Note));
+        Assert.Equal([ReadBack.Capitals, ReadBack.Capitals], check.Rounded.Where(c => c.Field != "GUID").Select(c => c.Note));
         // Another word is still another value, and a row in other letters does not hide a changed number.
         Assert.Single(Compare(Patterns, [Dead], [Dead, snow], [Dead, ["Snow", "Rain", "0", "g-new"]]).Mismatches);
         Assert.Contains("1000 times", Compare(Springs, [], [["s1", "2.5", ""]], [["S1", "2500", ""]]).Mismatches.Single().Note);
@@ -190,7 +190,9 @@ public class ReadBackTests
     {
         var check = Compare(Patterns, [Dead], [Dead, NewLive], [With(NewLive, 3, "g-new"), Dead]);
         Assert.True(check.Verified);
-        Assert.Equal(ReadBack.FilledIn, check.Known.Single().Note);
+        // The GUID CSI gave the new row is its internal ID: logged and not reported.
+        Assert.Empty(check.Known);
+        Assert.Equal(("GUID", ReadBack.InternalId), (check.Rounded.Single().Field, check.Rounded.Single().Note));
         Assert.False(Compare(Patterns, [Dead], [Dead, NewLive], [Dead, ["IT", "Dead", "0", "g-new"]]).SubmittedRowsPresent);
         // An existing row cannot stand in for the added one.
         Assert.Equal(["IT"], Compare(Patterns, [Dead], [Dead, NewLive], [Dead, With(Dead, 3, "g-copy")]).MissingRows);
@@ -220,7 +222,8 @@ public class ReadBackTests
         string[] section = ["W10X100", "11.1", "Magenta", "g-1"], back = ["W10X100", "11.1", "Blue", "g-2"];
         var check = Compare(fields, [section], [section], [back]);
         Assert.True(check.Verified);
-        Assert.Equal(2, check.Known.Length);
+        Assert.Equal(("Color", ReadBack.NewLabel), (check.Known.Single().Field, check.Known.Single().Note));
+        Assert.Equal("GUID", check.Rounded.Single().Field);
         Assert.False(Compare(fields, [section], [With(section, 2, "Red")], [back]).SubmittedRowsPresent);
         Assert.False(Compare(fields, [section], [section], [With(back, 1, "11100")]).SubmittedRowsPresent);
     }
@@ -302,9 +305,10 @@ public class ReadBackTests
         Assert.Empty(check.Mismatches);
         Assert.Empty(check.NotApplied);
         Assert.Empty(check.MissingRows);
-        var cell = Assert.Single(check.Known);
-        Assert.Equal(("CORE", "GUID", "", "g-new", ReadBack.FilledIn), (cell.Row, cell.Field, cell.Submitted, cell.ReadBack, cell.Note));
+        Assert.Empty(check.Known);
         Assert.True(check.Verified);
+        // An empty cell of the new row that CSI fills is filled in, whatever the old row had there.
+        Assert.Equal(("Color", ReadBack.FilledIn), Assert.Single(Compare(fields, [["P1", "Yellow", "g-old"]], [["CORE", "", ""]], [["CORE", "Green", "g-new"]]).Known) is var filled ? (filled.Field, filled.Note) : default);
         // A value CSI stores differently in that new row has no old value to compare with.
         Assert.Equal(ReadBack.NotTaken + ReadBack.OtherStored,
             Assert.Single(Compare(fields, [["P1", "Yellow", "g-old"]], [["CORE", "Blue", ""]], [["CORE", "Yellow", "g-new"]]).Mismatches).Note);
@@ -312,6 +316,26 @@ public class ReadBackTests
         var renamed = Compare(fields, [["P1", "Yellow", "g-old"]], [["CORE", "Yellow", "g-old"]], [["P1", "Yellow", "g-old"]]);
         Assert.Empty(renamed.MissingRows);
         Assert.Equal(("Name", "CORE", "P1"), Assert.Single(renamed.NotApplied) is var name ? (name.Field, name.Submitted, name.ReadBack) : default);
+    }
+
+    [Theory]
+    [InlineData("g-old", "", "g-new")]      // emptied in an existing row, and CSI gave it a new one
+    [InlineData("g-old", "", "g-old")]      // emptied, and CSI kept the old one
+    [InlineData("g-old", "g-own", "g-new")] // written by the agent, and CSI stored another
+    [InlineData("g-old", "g-own", "")]
+    [InlineData("g-old", "g-old", "g-new")] // untouched, and CSI changed it
+    public void AGuidIsNeverADifferenceOfTheModel(string before, string sent, string back)
+    {
+        TableField[] fields = [new("Name", "Name", null, true), new("Type", "Type", null, true), new("GUID", "GUID", null, true)];
+        string[] other = ["P2", "Red", "g-2"];
+        var check = Compare(fields, [["P1", "Yellow", before], other], [["P1", "Yellow", sent], other], [["P1", "Yellow", back], other]);
+        Assert.True(check.Verified);
+        Assert.Empty(check.Known);
+        Assert.Empty(check.NotApplied);
+        var cell = Assert.Single(check.Rounded);
+        Assert.Equal(("P1", "GUID", sent, back, ReadBack.InternalId), (cell.Row, cell.Field, cell.Submitted, cell.ReadBack, cell.Note));
+        // The values next to it are judged as always.
+        Assert.Equal("Type", Assert.Single(Compare(fields, [["P1", "Yellow", before], other], [["P1", "Yellow", sent], other], [["P1", "Green", back], other]).Mismatches).Field);
     }
 
     [Fact]

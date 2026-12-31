@@ -13,7 +13,7 @@ internal static partial class ReadBack
 {
     internal const string FilledIn = "filled in by CSI", Rounding = "same six digits", Capitals = "other capitalization",
         Recalculated = "recalculated by CSI from the values in this row", NewLabel = "assigned anew by CSI",
-        StoredOnce = "stored once for the whole record", UnitError = "possibly a unit conversion error",
+        StoredOnce = "stored once for the whole record", InternalId = "internal ID, which CSI sets as it likes", UnitError = "possibly a unit conversion error",
         Untouched = "the edit did not change this value", NotTaken = "CSI did not take the edited value",
         OldStays = "; the old value stays", OtherStored = "; it stored another one", NothingStored = "; the cell is empty";
 
@@ -259,6 +259,12 @@ internal static partial class ReadBack
             {
                 string left = sent.Cells[i], right = back.Cells[i];
                 if (SameValue(left, right, _kinds[i])) continue;
+                // A GUID is the program's own ID of a row and says nothing about the model. The server matches rows by it and judges nothing by it.
+                if (_keys[i] == "GUID")
+                {
+                    yield return (new(sent.Name, _keys[i], null, left, right, InternalId), Difference.Rounded);
+                    continue;
+                }
                 bool touched = before is null || before.Cells[i] != left;
                 string? reason =
                     // An emptied cell that has its old value again was not taken.
@@ -268,7 +274,7 @@ internal static partial class ReadBack
                     : left.Equals(right, StringComparison.OrdinalIgnoreCase) ? Capitals
                     : right.Length == 0 && _storedOnce.Contains((GroupOf(sent).ToUpperInvariant(), i)) ? StoredOnce
                     : touched ? null
-                    : _keys[i] is "GUID" or "Color" && right.Length > 0 ? NewLabel
+                    : _keys[i] == "Color" && right.Length > 0 ? NewLabel
                     : Follows(_keys[i], edited, before!, sent, back) ? Recalculated : null;
                 // The cell is as it was before the import: nothing in the model changed, so there is nothing to approve.
                 bool ignored = reason is null && touched && before is not null && SameValue(before.Cells[i], right, _kinds[i]);

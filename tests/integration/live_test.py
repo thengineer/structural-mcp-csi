@@ -627,14 +627,13 @@ def ordinary_edits_verify(s):
         only = s.read_table(session, piers, mode="ForEditing")[2]
         check(len(only) == 1 and only[0]["GUID"], f"Expected one pier label with a GUID: {only}")
         result = verified("new row in place of the only one", piers, lambda rows: [{"Name": "CORE", "Color": "Blue"}], deleteMissingRows=True)
-        check(any(f["field"] == "GUID" and "filled in" in f["note"] for t in result.get("knownChanges") or [] for f in t["fields"]), f"GUID not listed: {result}")
-        # With a GUID of its own under the same name it is a new row again, and the refusal says why the old one counts as left out.
-        try:
-            edit_table(s, session, piers, lambda rows: rows[0].update(GUID="0f8fad5b-d9cb-469f-a165-70867728950e"))
-            raise CheckFailed("A row with another GUID was not taken for a new row")
-        except ToolError as error:
-            check("rows_left_out" in str(error) and "identified by GUID" in str(error), f"rows_left_out: {error}")
-        check(integrity(s, session) == "Modified", "A refused import changed the session")
+        check(piers in result["verifiedTableKeys"], f"Not verified: {result}")
+        # GUIDs are the program's internal IDs: written to the import log, never reported, and nobody has to keep them.
+        check("GUID" not in json.dumps(result.get("knownChanges") or []), f"GUID reported: {result}")
+        check("internal ID" in pathlib.Path(result["importLogPath"]).read_text(encoding="utf-8", errors="replace"), "GUID not in the log")
+        result = verified("same name without its GUID", piers, lambda rows: rows[0].update(GUID="", Color="Red"))
+        check(piers in result["verifiedTableKeys"], f"Not verified: {result}")
+        verified("same name with a GUID of its own", piers, lambda rows: rows[0].update(GUID="0f8fad5b-d9cb-469f-a165-70867728950e"))
         # ETABS 23 ignores a steel code name it does not know and reports no error: the old code stays.
         control = "Program Control"
         result = edit_table(s, session, control, lambda rows: rows[0].update(StlFrmCode="EN 1993-1-1-2005"))
