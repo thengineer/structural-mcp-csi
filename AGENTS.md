@@ -22,7 +22,7 @@ reports that; it does not correct it.
    already has its ends at these two locations, and ETABS did not add a duplicate", not only
    "CSI return code 1".
 3. **Don't take responsibility for what CSI changes.** Sort every deviation; when in doubt, it is major:
-   - **Numerics only** (same number written differently, rounding that keeps six digits): accept and log it.
+   - **Numerics only** (numbers that agree to six digits, "snow" stored as "Snow"): accept and log it.
    - **Minor engineering change** (frame orientation normalized, unit mass adjusted to the unit
      weight): flag it to the client with both values. Work continues.
    - **Major engineering change** (changed Young's modulus, moved hinge, possible unit error, ignored

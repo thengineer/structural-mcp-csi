@@ -557,6 +557,11 @@ def ordinary_edits_verify(s):
 
     materials = "Material Properties - Basic Mechanical Properties" if etabs else "Material Properties 02 - Basic Mechanical Properties"
     verified("unedited materials", materials, lambda rows: None)
+    # Both programs store the mass with other digits from the eighth on, and "snow" as "Snow".
+    verified("typed unit mass", materials, lambda rows: rows[0].update(UnitMass="2.2483325E-07"))
+    result = verified("lower-case load type", "Load Pattern Definitions", lambda rows: rows + [
+        {next(iter(rows[0])): "IT_SNOW", s.profile["pattern_type_field"]: "snow", "SelfWtMult": "0"}])
+    check("other capitalization" in pathlib.Path(result["importLogPath"]).read_text(encoding="utf-8", errors="replace"), "Snow not in the log")
     verified("elastic modulus", materials, lambda rows: rows[0].update(E1="5000"))
     result = verified("unit weight", materials, lambda rows: rows[0].update(UnitWeight="0.0001"))
     # ETABS derives the mass from the weight; SAP2000 keeps the two apart.

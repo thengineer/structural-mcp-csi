@@ -80,15 +80,31 @@ public class ReadBackTests
     [InlineData("3", "3.4", false)]
     [InlineData("12.3456", "12", false)]
     [InlineData("29000", "29000.4", false)]
-    [InlineData("1234567.8", "1234570", false)]
+    [InlineData("8.004772271876737", "8.004772108946", true)]
+    [InlineData("9.999997", "10.0000", true)]
+    [InlineData("1234567.8", "1234570", true)]
+    [InlineData("1234567.8", "1234580", false)]
+    [InlineData("2.40277", "2.40278", false)]
     [InlineData("2.402769605589257", "2.40278", false)]
     [InlineData("0.000001", "0", false)]
-    public void OnlyRoundingWithSixDigitsLeftPasses(string sent, string back, bool rounding)
+    public void NumbersThatAgreeToSixDigitsPass(string sent, string back, bool rounding)
     {
         var check = Compare(Springs, [["S1", sent, ""]], [["S1", sent, ""]], [["S1", back, ""]]);
         Assert.Equal(rounding, check.Rounded.Length == 1 && check.Verified);
         Assert.Equal(!rounding, check.Mismatches.Length == 1);
         Assert.Empty(check.Known);
+    }
+
+    [Fact]
+    public void CapitalizationIsNoChangeOfMeaning()
+    {
+        string[] snow = ["snow", "snow", "0", ""];
+        var check = Compare(Patterns, [Dead], [Dead, snow], [["Snow", "Snow", "0", "g-new"], Dead]);
+        Assert.True(check.Verified);
+        Assert.Equal([ReadBack.Capitals, ReadBack.Capitals], check.Rounded.Select(c => c.Note));
+        // Another word is still another value, and a row in other letters does not hide a changed number.
+        Assert.Single(Compare(Patterns, [Dead], [Dead, snow], [Dead, ["Snow", "Rain", "0", "g-new"]]).Mismatches);
+        Assert.Contains("1000 times", Compare(Springs, [], [["s1", "2.5", ""]], [["S1", "2500", ""]]).Mismatches.Single().Note);
     }
 
     [Fact]
@@ -103,14 +119,14 @@ public class ReadBackTests
     }
 
     [Fact]
-    public void AMassThatChangesInItsEighthDigitIsNotRoundingButRecalculated()
+    public void AMassThatChangesInItsEighthDigitCountsAsRounding()
     {
         var check = Compare(Materials, [Concrete], [Concrete], [With(Concrete, 2, "2.2483325767166326E-07")]);
         Assert.True(check.Verified);
-        Assert.Empty(check.Rounded);
-        Assert.Equal(("UnitMass", ReadBack.Recalculated), (check.Known.Single().Field, check.Known.Single().Note));
-        // The same change in a value CSI has no reason to recalculate is not known behavior.
-        Assert.Single(Compare(Springs, [["S1", "2.248332521000001", ""]], [["S1", "2.248332521000001", ""]], [["S1", "2.2483325767166326", ""]]).Mismatches);
+        Assert.Empty(check.Known);
+        Assert.Equal(("UnitMass", ReadBack.Rounding), (check.Rounded.Single().Field, check.Rounded.Single().Note));
+        // Also where the edit set the mass itself, as for a new material.
+        Assert.Single(Compare(Materials, [], [With(Concrete, 2, "2.5492905324448207")], [With(Concrete, 2, "2.5492904805560506")]).Rounded);
         Assert.False(Compare(Materials, [Concrete], [Concrete], [With(Concrete, 2, "2.24834E-07")]).SubmittedRowsPresent);
     }
 

@@ -11,7 +11,7 @@ namespace CsiMcp;
 /// </summary>
 internal static partial class ReadBack
 {
-    internal const string FilledIn = "filled in by CSI", Rounding = "rounded",
+    internal const string FilledIn = "filled in by CSI", Rounding = "same six digits", Capitals = "other capitalization",
         Recalculated = "recalculated by CSI from the values in this row", NewLabel = "assigned anew by CSI",
         UnitError = "possibly a unit conversion error",
         Untouched = "the edit did not change this value", NotTaken = "CSI did not take the edited value",
@@ -125,8 +125,8 @@ internal static partial class ReadBack
                 pairs[row] = same.Dequeue();
                 free.Remove(pairs[row]);
             }
-        var groups = others.Where(free.Contains).GroupBy(table.GroupOf, StringComparer.Ordinal)
-            .ToDictionary(g => g.Key, g => new LinkedList<Row>(g), StringComparer.Ordinal);
+        var groups = others.Where(free.Contains).GroupBy(table.GroupOf, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => new LinkedList<Row>(g), StringComparer.OrdinalIgnoreCase);
         var waiting = new List<Row>();
         int searched = 0;
         foreach (var row in rows.Where(row => !pairs.ContainsKey(row)))
@@ -149,8 +149,8 @@ internal static partial class ReadBack
     }
 
     private static Dictionary<string, Row> Unique(IEnumerable<Row> rows, int column) =>
-        rows.Where(row => row.Cells[column].Length > 0).GroupBy(row => row.Cells[column], StringComparer.Ordinal)
-            .Where(g => g.Count() == 1).ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
+        rows.Where(row => row.Cells[column].Length > 0).GroupBy(row => row.Cells[column], StringComparer.OrdinalIgnoreCase)
+            .Where(g => g.Count() == 1).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
 
     private enum Kind { Label, Unknown, Measured }
 
@@ -196,12 +196,14 @@ internal static partial class ReadBack
                     // An emptied cell that has its old value again was not taken.
                     left.Length == 0 ? edited && !(touched && before is not null) ? FilledIn : null
                     : Rounded(left, right, _kinds[i]) ? Rounding
+                    // CSI programs do not tell "snow" from "Snow" and store their own spelling.
+                    : left.Equals(right, StringComparison.OrdinalIgnoreCase) ? Capitals
                     : touched ? null
                     : keys[i] is "GUID" or "Color" && right.Length > 0 ? NewLabel
                     : Follows(keys[i], edited, before!, sent, back) ? Recalculated : null;
                 string note = reason ?? (touched ? NotTaken : Untouched) + Factor(left, right);
                 yield return (new(Label(sent), keys[i], _units[i], left, right, note),
-                    reason is null ? Difference.Changed : reason == Rounding ? Difference.Rounded : Difference.Known);
+                    reason is null ? Difference.Changed : reason is Rounding or Capitals ? Difference.Rounded : Difference.Known);
             }
         }
 
@@ -212,8 +214,7 @@ internal static partial class ReadBack
             return key switch
             {
                 "G12" => edited && Close(Value(back, "G12"), Value(sent, "E1") / (2 * (1 + Value(sent, "U12")))),
-                // ETABS 23 also recalculates it in rows nobody edited, which changes the eighth digit.
-                "UnitMass" => Close(Value(back, "UnitMass"), Value(before, "UnitMass") / Value(before, "UnitWeight") * Value(sent, "UnitWeight")),
+                "UnitMass" => edited && Close(Value(back, "UnitMass"), Value(before, "UnitMass") / Value(before, "UnitWeight") * Value(sent, "UnitWeight")),
                 _ => false
             };
         }
@@ -224,19 +225,15 @@ internal static partial class ReadBack
         left == right || Comparable(left, right, kind) && Agree(Number(left), Number(right), 1e-12);
 
     /// <summary>
-    /// One number is the other one rounded, whichever was written shorter. At least six digits have to agree:
-    /// 0.354 rounds to 0.35 and 3.4 to 3, but those are other values.
+    /// Both numbers are the same when rounded to six digits. CSI rounds, and recalculates a unit mass with
+    /// slightly other constants, which changes its eighth digit. 0.354 and 0.35 are two values.
     /// </summary>
     private static bool Rounded(string left, string right, Kind kind)
     {
         if (!Comparable(left, right, kind) || Number(left) is not { } a || Number(right) is not { } b || a == 0 || b == 0) return false;
-        int digits = Digits(left), other = Digits(right);
-        double shorter = Math.Abs(digits <= other ? a : b);
-        double lastPlace = Math.Pow(10, Math.Floor(Math.Log10(shorter)) + 1 - Math.Max(6, Math.Min(digits, other)));
-        return Math.Abs(a - b) <= lastPlace / 2 * (1 + 1e-6);
+        double sixthDigit = Math.Pow(10, Math.Floor(Math.Log10(Math.Max(Math.Abs(a), Math.Abs(b)))) - 5);
+        return Math.Abs(a - b) <= sixthDigit / 2 * (1 + 1e-6);
     }
-
-    private static int Digits(string number) => number.Split('e', 'E')[0].Where(char.IsAsciiDigit).SkipWhile(c => c == '0').Count();
 
     // 001 and 1 are two labels, and so are 1.10 and 1.1. A column without units may hold factors or labels, so only decimals count as numbers there.
     private static bool Comparable(string left, string right, Kind kind) => kind == Kind.Measured || kind == Kind.Unknown && (left.Contains('.') || right.Contains('.'));

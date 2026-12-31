@@ -38,7 +38,7 @@ three levels:
 
 | Level | Differences | What happens |
 | --- | --- | --- |
-| Numerics | The same number written differently (`1.20` and `1.2`), rounding that keeps at least six digits | Accepted. Rounding is written to the import log |
+| Numerics | The same number written differently (`1.20` and `1.2`), numbers that agree to six digits, other capitalization (`snow` and `Snow`) | Accepted. All but the first are written to the import log |
 | Minor | Shear modulus and unit mass that agree with the other values in the row, new colors and internal IDs, filled-in empty cells (`knownChanges`); rows CSI kept because they are in use, or added on its own (`tablesWithDifferences`) | Flagged with the values. Tell the user and judge whether it matters. The session stays usable |
 | Major | Any other changed value, a possible unit error, an ignored edit, missing rows, another row order (`mismatches`) | The user has to approve |
 

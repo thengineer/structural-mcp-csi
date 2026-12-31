@@ -308,7 +308,7 @@ internal static class CsiTableExchange
             int col = Array.IndexOf(data.FieldKeys, "Name");
             return col < 0 ? [] : Enumerable.Range(0, data.RowCount).Select(row => data.Cells[row * data.FieldKeys.Length + col]).Where(s => !string.IsNullOrWhiteSpace(s));
         }
-        return Names(expected).Except(Names(actual), StringComparer.Ordinal).Distinct().ToArray();
+        return Names(expected).Except(Names(actual), StringComparer.OrdinalIgnoreCase).Distinct().ToArray();
     }
 
     // Returns the requested tables that CSI marks as empty in this model.
