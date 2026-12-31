@@ -1,12 +1,19 @@
-name: Download stats
+name: GitHub stats
 
-# Once a day, send the cumulative download count of every release asset to PostHog,
-# because GitHub keeps only the current total and no history.
-# Each run is a full snapshot: chart max(download_count) per day, and take
-# day-over-day differences for new downloads. A missed run loses nothing.
+# GitHub shows download, star and fork counts only as current totals, and deletes
+# traffic data after 14 days. Send both to PostHog to keep a history.
+#
+# Every hour: downloads per release asset, stars, forks, watchers and open issues.
+#   Each run is a full snapshot: chart the max per day, and take day-over-day
+#   differences for new downloads. A missed run loses nothing.
+# Once a day: visitors, clones, referring sites and popular pages.
+#   Visitors and clones are re-sent for all 14 days, dated to the day they describe,
+#   because GitHub adds a day late. Chart the max per day, never the sum.
+#   Referring sites and pages are totals for the last 14 days; GitHub has no daily numbers.
 on:
   schedule:
-    - cron: '17 6 * * *'
+    - cron: '17 * * * *'
+    - cron: '47 5 * * *' # also collects traffic; keep in sync with the step below
   workflow_dispatch:
 
 permissions:
@@ -19,13 +26,14 @@ jobs:
     env:
       POSTHOG_HOST: https://eu.i.posthog.com
     steps:
-      - name: Collect release asset downloads
+      - name: Collect downloads and repository counts
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" > releases.json
-          jq -s --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
+          gh api "repos/${GITHUB_REPOSITORY}" > repo.json
+          jq -s --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --slurpfile repo repo.json '
             def event($name; $props):
               { event: $name, distinct_id: "github-release-stats", timestamp: $now,
                 properties: ($props + { "$process_person_profile": false }) };
@@ -46,6 +54,12 @@ jobs:
                   download_count: .download_count }) ]
             | . + [ event("release_downloads_total"; {
                 download_count: (map(select(.properties.asset_kind != "sha256") | .properties.download_count) | add // 0) }) ]
+            # open_issues_count includes pull requests; subscribers_count is what GitHub shows as watchers.
+            | . + [ $repo[0] | event("github_repo_stats"; {
+                stars: .stargazers_count,
+                forks: .forks_count,
+                watchers: .subscribers_count,
+                open_issues_and_prs: .open_issues_count }) ]
           ' releases.json > events.json
           {
             echo '| Release | Asset | Downloads |'
@@ -55,8 +69,57 @@ jobs:
             jq -r '.[] | select(.event == "release_downloads_total")
               | "| **Total** (excl. .sha256) | | **\(.properties.download_count)** |"' events.json
           } >> "$GITHUB_STEP_SUMMARY"
+          mv events.json send-counts.json
 
+      # The built-in token cannot read traffic. TRAFFIC_TOKEN is a fine-grained token
+      # for this repository with Administration: Read-only.
+      - name: Collect traffic
+        if: github.event_name == 'workflow_dispatch' || github.event.schedule == '47 5 * * *'
+        env:
+          GH_TOKEN: ${{ secrets.TRAFFIC_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${GH_TOKEN:-}" ]]; then
+            echo '::error::Secret TRAFFIC_TOKEN is missing, so GitHub traffic was not collected.'
+            exit 1
+          fi
+          traffic="repos/${GITHUB_REPOSITORY}/traffic"
+          gh api "$traffic/views" > views.json
+          gh api "$traffic/clones" > clones.json
+          gh api "$traffic/popular/referrers" > referrers.json
+          gh api "$traffic/popular/paths" > paths.json
+          jq -n --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --slurpfile views views.json --slurpfile clones clones.json \
+            --slurpfile referrers referrers.json --slurpfile paths paths.json '
+            def event($name; $time; $props):
+              { event: $name, distinct_id: "github-traffic-stats", timestamp: $time,
+                properties: ($props + { collected_at: $now, "$process_person_profile": false }) };
+            [ ($views[0].views | map({ timestamp, views: .count, visitors: .uniques }))
+              + ($clones[0].clones | map({ timestamp, clones: .count, cloners: .uniques }))
+              | group_by(.timestamp)[] | add
+              | event("github_traffic_day"; .timestamp; {
+                  views: (.views // 0), visitors: (.visitors // 0),
+                  clones: (.clones // 0), cloners: (.cloners // 0) }) ]
+            + [ event("github_traffic_14d"; $now; {
+                views: $views[0].count, visitors: $views[0].uniques,
+                clones: $clones[0].count, cloners: $clones[0].uniques }) ]
+            + [ $referrers[0][] | event("github_referrer_14d"; $now; {
+                referrer, views: .count, visitors: .uniques }) ]
+            + [ $paths[0][] | event("github_page_14d"; $now; {
+                path, views: .count, visitors: .uniques }) ]
+          ' > traffic.json
+          {
+            echo
+            echo '| Referring site (14 days) | Views | Visitors |'
+            echo '|---|---:|---:|'
+            jq -r '.[] | select(.event == "github_referrer_14d") | .properties
+              | "| \(.referrer) | \(.views) | \(.visitors) |"' traffic.json
+          } >> "$GITHUB_STEP_SUMMARY"
+          mv traffic.json send-traffic.json
+
+      # Runs even when one source failed, so a problem with one does not lose the other.
       - name: Send to PostHog
+        if: ${{ !cancelled() }}
         env:
           POSTHOG_PROJECT_KEY: ${{ secrets.POSTHOG_PROJECT_KEY }}
         run: |
@@ -65,7 +128,14 @@ jobs:
             echo '::error::Secret POSTHOG_PROJECT_KEY is missing or not a phc_ project key.'
             exit 1
           fi
-          jq -n --arg key "$POSTHOG_PROJECT_KEY" --slurpfile batch events.json '{ api_key: $key, batch: $batch[0] }' |
+          shopt -s nullglob
+          files=(send-*.json)
+          if (( ${#files[@]} == 0 )); then
+            echo '::error::Nothing was collected.'
+            exit 1
+          fi
+          jq -s 'add' "${files[@]}" > batch.json
+          jq -n --arg key "$POSTHOG_PROJECT_KEY" --slurpfile batch batch.json '{ api_key: $key, batch: $batch[0] }' |
             curl --fail --silent --show-error --header 'Content-Type: application/json' \
               --data-binary @- "${POSTHOG_HOST}/batch/"
-          echo "Sent $(jq length events.json) events."
+          echo "Sent $(jq length batch.json) events."

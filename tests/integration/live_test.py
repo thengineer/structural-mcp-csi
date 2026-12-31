@@ -183,8 +183,11 @@ class Scenario:
         return session_id
 
     def close(self, session_id, **arguments):
-        self.call("close_model", sessionId=session_id, **arguments)
+        result = self.call("close_model", sessionId=session_id, **arguments)
         self.sessions.discard(session_id)
+        # CSI's own behaviour, so it is noted and not failed: the program did not end after closing.
+        if isinstance(result, dict) and result.get("warning"):
+            self.steps.append(f"close_model warning: {result['warning']}")
 
     def new_template_model(self, stem, template="template"):
         return self.opened(self.call("new_model_from_template", installationId=self.id, modelPath=self.model(stem),

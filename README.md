@@ -227,6 +227,16 @@ To return to the newest version and automatic updates, run the script from [Inst
 **Update by hand:** run the PowerShell script again. In Claude Code, run `claude plugin marketplace update structural-mcp-csi`, then `claude plugin update structural-mcp-csi@structural-mcp-csi`. Restart the client afterwards.
 
 
+## Running several models at once
+
+Your assistant can keep several models open, each in its own ETABS or SAP2000 window. It stops at 3 running programs per product version (for example ETABS 23), counting the windows you opened yourself, because one license seat covers 3; a fourth would take another seat from your pool.
+
+**Allow more:** run this once in PowerShell, with the number you want. It stays set and applies to the next model your assistant opens, without a restart. Use `$null` instead of `'6'` to return to 3.
+
+```powershell
+[Environment]::SetEnvironmentVariable('STRUCTURAL_MCP_CSI_MAX_INSTANCES', '6', 'User')
+```
+
 ## Privacy
 
 structural-mcp-csi sends anonymous usage data: tool names, timings and outcomes, the names of the CSI tables used and your AI client, but never your models, file paths or prompts. Leaving it on helps me make the tools faster and smoother for everyone, but you can [turn it off](PRIVACY.md#turning-it-off) with one command. See [PRIVACY.md](PRIVACY.md) for what's sent and why.
