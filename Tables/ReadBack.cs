@@ -13,9 +13,17 @@ internal static partial class ReadBack
 {
     internal const string FilledIn = "filled in by CSI", Rounding = "same six digits", Capitals = "other capitalization",
         Recalculated = "recalculated by CSI from the values in this row", NewLabel = "assigned anew by CSI",
-        UnitError = "possibly a unit conversion error",
+        StoredOnce = "stored once for the whole record", UnitError = "possibly a unit conversion error",
         Untouched = "the edit did not change this value", NotTaken = "CSI did not take the edited value",
-        OrderChanged = "rows came back in another order";
+        OldStays = "; the old value stays", OtherStored = "; it stored another one", NothingStored = "; the cell is empty";
+
+    /// <summary>Which rows changed places, for the user. Records are named by their first column; without one the whole table counts.</summary>
+    internal static string OrderText(string[] records) =>
+        records is [""] ? "The rows came back in another order"
+        : $"The rows of {string.Join(", ", records.Take(10).Select(r => $"'{r}'"))}{(records.Length > 10 ? $" and {records.Length - 10} more" : "")} came back in another order";
+
+    // Stories have a GUID each, but their order sets their elevations.
+    private static readonly HashSet<string> Ordered = new(StringComparer.Ordinal) { "Story Definitions" };
 
     // Membership lists: which rows there are matters, not their order. CSI sorts them.
     private static readonly HashSet<string> OrderFree = new(StringComparer.Ordinal) { "Group Assignments", "Groups 2 - Assignments" };
@@ -23,8 +31,11 @@ internal static partial class ReadBack
     private enum Difference { Rounded, Known, Changed }
 
     internal sealed record Result(CellDifference[] Rounded, CellDifference[] Known, CellDifference[] Mismatches, string[] MissingRows,
-        string[] KeptRows, string[] AddedRows, bool OrderDiffers)
+        string[] KeptRows, string[] AddedRows, string[] ReorderedRecords)
     {
+        /// <summary>CSI lists the records in another order, as it does by name. Each one kept its own rows in order, so nothing changed.</summary>
+        internal bool ListedInOtherOrder { get; init; }
+
         /// <summary>
         /// Adds what still needs approval from an earlier import. A correction that leaves a changed value alone submits
         /// that value itself and would verify, so <paramref name="original"/> compares with the first import.
@@ -32,29 +43,31 @@ internal static partial class ReadBack
         internal Result With(Result original, Result open)
         {
             var before = open.Mismatches.Select(c => (c.Row, c.Field, c.ReadBack)).ToHashSet();
-            var now = Mismatches.Select(c => (c.Row, c.Field)).ToHashSet();
+            var now = Mismatches.Select(c => (c.Row, c.Field, c.ReadBack)).ToHashSet();
             return this with
             {
-                Mismatches = [.. Mismatches, .. original.Mismatches.Where(c => before.Contains((c.Row, c.Field, c.ReadBack)) && !now.Contains((c.Row, c.Field)))],
+                Mismatches = [.. Mismatches, .. original.Mismatches.Where(c => before.Contains((c.Row, c.Field, c.ReadBack)) && !now.Contains((c.Row, c.Field, c.ReadBack)))],
                 MissingRows = [.. MissingRows.Union(original.MissingRows.Intersect(open.MissingRows))],
-                OrderDiffers = OrderDiffers || original.OrderDiffers && open.OrderDiffers
+                ReorderedRecords = [.. ReorderedRecords.Union(original.ReorderedRecords.Intersect(open.ReorderedRecords))]
             };
         }
 
         /// <summary>Every submitted row is in the model with its values. CSI may have kept or added other rows.</summary>
-        internal bool SubmittedRowsPresent => Mismatches.Length == 0 && MissingRows.Length == 0 && !OrderDiffers;
+        internal bool SubmittedRowsPresent => Mismatches.Length == 0 && MissingRows.Length == 0 && ReorderedRecords.Length == 0;
         internal bool Verified => SubmittedRowsPresent && KeptRows.Length == 0 && AddedRows.Length == 0;
     }
 
     internal static Result Compare(string tableKey, TableData before, TableData submitted, TableData actual, TableField[] fields)
     {
         if (!submitted.FieldKeys.SequenceEqual(actual.FieldKeys) || !before.FieldKeys.SequenceEqual(actual.FieldKeys))
-            return new([], [], [new("(all rows)", "(columns)", null, string.Join(", ", submitted.FieldKeys), string.Join(", ", actual.FieldKeys), "the table has other columns")], [], [], [], false);
-        var table = new Comparison(submitted.FieldKeys, fields);
+            return new([], [], [new("(all rows)", "(columns)", null, string.Join(", ", submitted.FieldKeys), string.Join(", ", actual.FieldKeys), "the table has other columns")], [], [], [], []);
         Row[] sent = Row.Of(submitted), back = Row.Of(actual), old = Row.Of(before);
+        var table = new Comparison(submitted.FieldKeys, fields, old, sent, back);
+        // A table of settings has one row, whose first column can be the setting that was edited.
+        bool single = sent.Length == 1 && back.Length == 1 && old.Length == 1;
         // The rows as they were exported, to tell an edited cell from one nobody touched.
-        var origin = Pair(table, sent, old, (_, _) => false).Pairs;
-        var (pairs, unmatched) = Pair(table, sent, back, (row, other) => table.Differences(origin.GetValueOrDefault(row), row, other).All(d => d.Kind != Difference.Changed));
+        var origin = single ? new() { [sent[0]] = old[0] } : Pair(table, sent, old, (_, _) => false).Pairs;
+        var (pairs, unmatched) = single ? (new() { [sent[0]] = back[0] }, []) : Pair(table, sent, back, (row, other) => table.Differences(origin.GetValueOrDefault(row), row, other).All(d => d.Kind != Difference.Changed));
 
         var rounded = new List<CellDifference>();
         var known = new List<CellDifference>();
@@ -72,31 +85,47 @@ internal static partial class ReadBack
         var leftOut = Pair(table, unmatched, old.Where(row => !sources.Contains(row)).ToArray(), (row, other) => table.Same(row, other)).Pairs;
         foreach (var row in unmatched)
         {
-            if (!leftOut.TryGetValue(row, out var earlier)) added.Add(table.Label(row));
+            if (!leftOut.TryGetValue(row, out var earlier)) added.Add(row.Label);
             else if (table.Differences(earlier, earlier, row).Where(d => d.Kind == Difference.Changed).Select(d => d.Cell).ToArray() is { Length: > 0 } changed) mismatches.AddRange(changed);
-            else kept.Add(table.Label(row));
+            else kept.Add(row.Label);
         }
 
-        bool orderMatters = !OrderFree.Contains(tableKey) && !table.HasIdentifier(back);
-        int last = -1;
-        bool moved = false;
+        // CSI sorts its lists by name. That moves whole records, so only rows that changed places within one count. Rows
+        // without a first column belong to the one above, so there the order of the whole table counts.
+        bool orderMatters = Ordered.Contains(tableKey) || !OrderFree.Contains(tableKey) && !table.HasIdentifier(back);
+        bool whole = Ordered.Contains(tableKey) || sent.Any(row => row.Cells[0].Length == 0);
+        var last = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var reordered = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        int previous = -1;
+        bool listMoved = false;
         foreach (var row in sent)
             if (pairs.TryGetValue(row, out var other))
             {
-                moved |= other.Index < last;
-                last = other.Index;
+                string record = whole ? "" : table.GroupOf(row);
+                if (other.Index < last.GetValueOrDefault(record, -1)) reordered.Add(record);
+                last[record] = other.Index;
+                listMoved |= other.Index < previous;
+                previous = other.Index;
             }
-        return new(rounded.ToArray(), known.ToArray(), mismatches.ToArray(), sent.Where(row => !pairs.ContainsKey(row)).Select(table.Label).ToArray(),
-            kept.ToArray(), added.ToArray(), orderMatters && moved);
+        return new(rounded.ToArray(), known.ToArray(), mismatches.ToArray(), sent.Where(row => !pairs.ContainsKey(row)).Select(row => row.Name).ToArray(),
+            kept.ToArray(), added.ToArray(), orderMatters ? reordered.ToArray() : []) { ListedInOtherOrder = listMoved };
     }
 
     // Per table, for large ones in which nothing fits, as after a wrong unit conversion. The rest is paired in order.
     private const int SearchLimit = 500_000;
 
-    private sealed record Row(int Index, ArraySegment<string> Cells)
+    /// <param name="Name">The row's label, with its place in the table where several rows share the label.</param>
+    private sealed record Row(int Index, ArraySegment<string> Cells, string Label, string Name)
     {
-        internal static Row[] Of(TableData data) => Enumerable.Range(0, data.RowCount)
-            .Select(row => new Row(row, new ArraySegment<string>(data.Cells, row * data.FieldKeys.Length, data.FieldKeys.Length))).ToArray();
+        internal static Row[] Of(TableData data)
+        {
+            int width = data.FieldKeys.Length, column = Math.Max(Array.IndexOf(data.FieldKeys, "Name"), 0);
+            var labels = Enumerable.Range(0, data.RowCount).Select(row => data.Cells[row * width + column]).ToArray();
+            var shared = labels.GroupBy(label => label, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
+            return labels.Select((label, row) => new Row(row, new ArraySegment<string>(data.Cells, row * width, width), label.Length > 0 ? label : $"row {row + 1}",
+                label.Length == 0 ? $"row {row + 1}" : shared[label] > 1 ? $"{label} (row {row + 1})" : label)).ToArray();
+        }
+
         public bool Equals(Row? other) => ReferenceEquals(this, other);
         public override int GetHashCode() => Index;
     }
@@ -157,28 +186,52 @@ internal static partial class ReadBack
     [GeneratedRegex("Name|Label|Unique|Story|Group|Section|Sect|Material|Pattern|LoadPat|Case|Combo|GUID|Notes")]
     private static partial Regex LabelColumn();
 
-    private sealed class Comparison(string[] keys, TableField[] fields)
+    private sealed class Comparison
     {
-        private readonly Kind[] _kinds = keys.Select((key, i) => fields.Any(f => f.FieldKey == key && !string.IsNullOrWhiteSpace(f.Units)) ? Kind.Measured
-            : i == 0 || LabelColumn().IsMatch(key) ? Kind.Label : Kind.Unknown).ToArray();
-        private readonly string?[] _units = keys.Select(key => fields.FirstOrDefault(f => f.FieldKey == key)?.Units is { Length: > 0 } units ? units : null).ToArray();
+        private readonly string[] _keys;
+        private readonly Kind[] _kinds;
+        private readonly string?[] _units;
+        private readonly HashSet<(string Record, int Column)> _storedOnce;
 
-        internal int[] Identifiers { get; } = [.. new[] { "GUID", "UniqueName" }.Select(key => Array.IndexOf(keys, key)).Where(i => i >= 0)];
+        internal Comparison(string[] keys, TableField[] fields, Row[] old, Row[] sent, Row[] back)
+        {
+            _keys = keys;
+            _kinds = keys.Select((key, i) => fields.Any(f => f.FieldKey == key && !string.IsNullOrWhiteSpace(f.Units)) ? Kind.Measured
+                : i == 0 || LabelColumn().IsMatch(key) ? Kind.Label : Kind.Unknown).ToArray();
+            _units = keys.Select(key => fields.FirstOrDefault(f => f.FieldKey == key)?.Units is { Length: > 0 } units ? units : null).ToArray();
+            Identifiers = [.. new[] { "GUID", "UniqueName" }.Select(key => Array.IndexOf(keys, key)).Where(i => i >= 0)];
+            _storedOnce = HasIdentifier(back) ? [] : StoredOncePerRecord(old, sent, back).ToHashSet();
+        }
+
+        internal int[] Identifiers { get; }
+
+        /// <summary>
+        /// CSI shows a value that belongs to a whole record, as the damping of a spectrum, on the record's first row only. Writing it
+        /// on every row loses nothing. This holds only if the rows agree on it and no record in the table has a value there further down.
+        /// </summary>
+        private IEnumerable<(string Record, int Column)> StoredOncePerRecord(Row[] old, Row[] sent, Row[] back)
+        {
+            if (_kinds.Length == 0 || _kinds[0] == Kind.Measured) yield break;
+            Row[][] Records(Row[] rows) => rows.GroupBy(GroupOf, StringComparer.OrdinalIgnoreCase).Select(g => g.ToArray()).ToArray();
+            var stored = Records(back);
+            var shownOnce = Enumerable.Range(1, Math.Max(_keys.Length - 1, 0)).Where(i => stored.Concat(Records(old)).All(rows => rows.Skip(1).All(row => row.Cells[i].Length == 0))).ToArray();
+            if (shownOnce.Length == 0) yield break;
+            var first = stored.ToDictionary(rows => GroupOf(rows[0]), rows => rows[0], StringComparer.OrdinalIgnoreCase);
+            foreach (var rows in Records(sent).Where(rows => rows.Length > 1 && GroupOf(rows[0]).Length > 0))
+                if (first.TryGetValue(GroupOf(rows[0]), out var kept))
+                    foreach (int i in shownOnce)
+                        if (kept.Cells[i].Length > 0 && rows.All(row => row.Cells[i].Length > 0 && (SameValue(row.Cells[i], kept.Cells[i], _kinds[i]) || Rounded(row.Cells[i], kept.Cells[i], _kinds[i]))))
+                            yield return (GroupOf(rows[0]).ToUpperInvariant(), i);
+        }
 
         internal bool HasIdentifier(Row[] rows) => Identifiers.Any(column => Unique(rows, column).Count == rows.Length);
 
         /// <summary>The label rows are matched by. A measured first column is no label: its value may be what changed.</summary>
         internal string GroupOf(Row row) => _kinds[0] == Kind.Measured ? "" : row.Cells[0];
 
-        internal string Label(Row row)
-        {
-            int column = Array.IndexOf(keys, "Name");
-            return row.Cells[Math.Max(column, 0)] is { Length: > 0 } label ? label : $"row {row.Index + 1}";
-        }
-
         internal bool Same(Row row, Row other)
         {
-            for (int i = 0; i < keys.Length; i++)
+            for (int i = 0; i < _keys.Length; i++)
                 if (!SameValue(row.Cells[i], other.Cells[i], _kinds[i])) return false;
             return true;
         }
@@ -187,7 +240,7 @@ internal static partial class ReadBack
         internal IEnumerable<(CellDifference Cell, Difference Kind)> Differences(Row? before, Row sent, Row back)
         {
             bool edited = before is null || !Same(before, sent);
-            for (int i = 0; i < keys.Length; i++)
+            for (int i = 0; i < _keys.Length; i++)
             {
                 string left = sent.Cells[i], right = back.Cells[i];
                 if (SameValue(left, right, _kinds[i])) continue;
@@ -198,11 +251,13 @@ internal static partial class ReadBack
                     : Rounded(left, right, _kinds[i]) ? Rounding
                     // CSI programs do not tell "snow" from "Snow" and store their own spelling.
                     : left.Equals(right, StringComparison.OrdinalIgnoreCase) ? Capitals
+                    : right.Length == 0 && _storedOnce.Contains((GroupOf(sent).ToUpperInvariant(), i)) ? StoredOnce
                     : touched ? null
-                    : keys[i] is "GUID" or "Color" && right.Length > 0 ? NewLabel
-                    : Follows(keys[i], edited, before!, sent, back) ? Recalculated : null;
-                string note = reason ?? (touched ? NotTaken : Untouched) + Factor(left, right);
-                yield return (new(Label(sent), keys[i], _units[i], left, right, note),
+                    : _keys[i] is "GUID" or "Color" && right.Length > 0 ? NewLabel
+                    : Follows(_keys[i], edited, before!, sent, back) ? Recalculated : null;
+                string note = reason ?? (!touched ? Untouched : NotTaken + (before is not null && SameValue(before.Cells[i], right, _kinds[i]) ? OldStays
+                    : right.Length == 0 ? NothingStored : OtherStored)) + Factor(left, right);
+                yield return (new(sent.Name, _keys[i], _units[i], left, right, note),
                     reason is null ? Difference.Changed : reason is Rounding or Capitals ? Difference.Rounded : Difference.Known);
             }
         }
@@ -210,7 +265,7 @@ internal static partial class ReadBack
         /// <summary>Values CSI derives from others in the row. Checked by calculation, not taken on trust.</summary>
         private bool Follows(string key, bool edited, Row before, Row sent, Row back)
         {
-            double? Value(Row row, string column) => Array.IndexOf(keys, column) is >= 0 and var i && Number(row.Cells[i]) is { } value ? value : null;
+            double? Value(Row row, string column) => Array.IndexOf(_keys, column) is >= 0 and var i && Number(row.Cells[i]) is { } value ? value : null;
             return key switch
             {
                 "G12" => edited && Close(Value(back, "G12"), Value(sent, "E1") / (2 * (1 + Value(sent, "U12")))),

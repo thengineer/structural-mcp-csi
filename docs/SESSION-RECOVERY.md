@@ -38,12 +38,14 @@ three levels:
 
 | Level | Differences | What happens |
 | --- | --- | --- |
-| Numerics | The same number written differently (`1.20` and `1.2`), numbers that agree to six digits, other capitalization (`snow` and `Snow`) | Accepted. All but the first are written to the import log |
-| Minor | Shear modulus and unit mass that agree with the other values in the row, new colors and internal IDs, filled-in empty cells (`knownChanges`); rows CSI kept because they are in use, or added on its own (`tablesWithDifferences`) | Flagged with the values. Tell the user and judge whether it matters. The session stays usable |
-| Major | Any other changed value, a possible unit error, an ignored edit, missing rows, another row order (`mismatches`) | The user has to approve |
+| Numerics | The same number written differently (`1.20` and `1.2`), numbers that agree to six digits, other capitalization (`snow` and `Snow`), a list sorted by name | Accepted. All but the first are written to the import log |
+| Minor | Shear modulus and unit mass that agree with the other values in the row, new colors and internal IDs, filled-in empty cells, a value submitted on every row of a record that CSI shows on its first row only, such as the damping of a spectrum (`knownChanges`); rows CSI kept because they are in use, or added on its own (`tablesWithDifferences`) | Flagged with the values. Tell the user and judge whether it matters. The session stays usable |
+| Major | Any other changed value, a possible unit error, an ignored edit, missing rows, another order of stories or of the rows within one record, such as the points of a curve or the layers of a wall (`mismatches`) | The user has to approve |
 
 `approval` in the result says where this stands. Where the client can show forms, the
-server asks the user directly. Otherwise it returns the question: show it word for word
+server asks the user directly and waits up to 10 minutes: Accept keeps what CSI stored,
+Decline does not. Otherwise, or when the client ends the call before the user answered, it
+returns the question: show it word for word
 and call `approve_changes` with `userApproved: true` only after the user agreed. The server
 cannot check that an agent really asked. An approval is written to the import log and covers
 only the differences in that question.
@@ -52,8 +54,9 @@ Until then the session is `NeedsApproval`: reading works, but editing, analysis,
 saving are refused, also when closing. There are three ways out:
 
 - The user approves.
-- Correct the same tables: `read_database` with `ForEditing`, then `apply_database`. The result
-  is compared with the first import, so a wrong value that is still there stays open.
+- Correct the same tables: `read_database` with `ForEditing`, then `apply_database`. This needs
+  no approval. The result is compared with the first import, so a wrong value that is still
+  there stays open, also when it is submitted again as CSI stored it.
 - Ask the user, then `close_model` with `saveChanges: false`. This also discards all other
   unsaved changes.
 

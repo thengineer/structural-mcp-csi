@@ -54,9 +54,13 @@ public class ReadBackTests
         // SAP2000 27.1 keeps its own expected concrete strength and reports no error.
         TableField[] fields = [new("Material", "Material", null, true), new("eFc", "eFc", "Kip/in2", true)];
         var check = Compare(fields, [["C", "4.35"]], [["C", "5.5"]], [["C", "4.35"]]);
-        Assert.Equal(ReadBack.NotTaken, Assert.Single(check.Mismatches).Note);
+        Assert.Equal(ReadBack.NotTaken + ReadBack.OldStays, Assert.Single(check.Mismatches).Note);
         // An emptied cell that kept its value was not taken either.
-        Assert.Equal(ReadBack.NotTaken, Assert.Single(Compare(fields, [["C", "4.35"]], [["C", ""]], [["C", "4.35"]]).Mismatches).Note);
+        Assert.Equal(ReadBack.NotTaken + ReadBack.OldStays, Assert.Single(Compare(fields, [["C", "4.35"]], [["C", ""]], [["C", "4.35"]]).Mismatches).Note);
+        // Storing something else is another case, as is an edit that comes back with another unit.
+        Assert.Equal(ReadBack.NotTaken + ReadBack.OtherStored, Assert.Single(Compare(fields, [["C", "4.35"]], [["C", "5.5"]], [["C", "4.9"]]).Mismatches).Note);
+        Assert.Equal(ReadBack.NotTaken + ReadBack.NothingStored, Assert.Single(Compare(fields, [["C", "4.35"]], [["C", "5.5"]], [["C", ""]]).Mismatches).Note);
+        Assert.Contains("1000 times", Assert.Single(Compare(fields, [["C", "4.35"]], [["C", "5.5"]], [["C", "5500"]]).Mismatches).Note);
     }
 
     [Theory]
@@ -189,13 +193,80 @@ public class ReadBackTests
     [Fact]
     public void RowOrderCountsWhereItCanCarryMeaning()
     {
-        string[] first = ["F1", "0", "0"], second = ["F1", "1", "5"];
-        var check = Compare(Curve, [first, second], [first, second], [second, first]);
-        Assert.True(check.OrderDiffers);
+        string[] first = ["F1", "0", "0"], second = ["F1", "1", "5"], other = ["A1", "0", "3"];
+        var check = Compare(Curve, [first, second], [first, second, other], [other, second, first]);
+        Assert.Equal(["F1"], check.ReorderedRecords);
         Assert.False(check.SubmittedRowsPresent);
+        Assert.Equal("The rows of 'F1' came back in another order", ReadBack.OrderText(check.ReorderedRecords));
+
+        // Layers of a wall lie on each other in the order of their rows.
+        TableField[] layers = [new("Name", "Name", null, true), new("LayerName", "Layer", null, true), new("Thickness", "Thickness", "in", true)];
+        Assert.False(Compare(layers, [], [["W", "Outer", "1"], ["W", "Core", "8"]], [["W", "Core", "8"], ["W", "Outer", "1"]]).SubmittedRowsPresent);
+        // Rows without a name belong to the one above, which the order of the whole table decides.
+        Assert.Equal([""], Compare(Curve, [], [["B", "0", "1"], ["", "1", "2"], ["A", "0", "3"]], [["A", "0", "3"], ["B", "0", "1"], ["", "1", "2"]]).ReorderedRecords);
+        // Each story has its own GUID, but the order sets the elevations.
+        TableField[] stories = [new("Tower", "Tower", null, true), new("Story", "Story", null, true), new("Height", "Height", "in", true), new("GUID", "GUID", null, true)];
+        string[] roof = ["T1", "Roof", "120", "g-r"], low = ["T1", "L1", "180", "g-1"];
+        Assert.False(Compare(stories, [roof, low], [roof, low], [low, roof], "Story Definitions").SubmittedRowsPresent);
+        Assert.True(Compare(stories, [roof, low], [roof, low], [roof, low], "Story Definitions").Verified);
+
         TableField[] members = [new("GroupName", "Group", null, true), new("ObjectType", "Type", null, true), new("ObjectLabel", "Label", null, true)];
         Assert.True(Compare(members, [], [["G2", "Frame", "2"], ["G1", "Frame", "1"]], [["G1", "Frame", "1"], ["G2", "Frame", "2"]], "Groups 2 - Assignments").Verified);
         Assert.Equal(["G2"], Compare(members, [], [["G2", "Frame", "2"], ["G1", "Frame", "1"]], [["G1", "Frame", "1"]], "Groups 2 - Assignments").MissingRows);
+    }
+
+    [Fact]
+    public void AListSortedByNameIsNoDifference()
+    {
+        // ETABS 23.3.2 returned 61 load combinations, and SAP2000 27.1.0 its materials, sorted by name.
+        TableField[] combos = [new("Name", "Name", null, true), new("LoadName", "Load", null, true), new("SF", "SF", "", true), new("GUID", "GUID", null, true)];
+        string[][] sent = [["U2", "Dead", "1.2", ""], ["U2", "Live", "1.6", ""], ["ENV", "U2", "1", ""], ["ENV", "U1", "1", ""], ["U1", "Dead", "1.4", ""]];
+        string[][] back = [["ENV", "U2", "1", "g1"], ["ENV", "U1", "1", ""], ["U1", "Dead", "1.4", "g2"], ["U2", "Dead", "1.2", "g3"], ["U2", "Live", "1.6", ""]];
+        var check = Compare(combos, [], sent, back);
+        Assert.True(check.Verified);
+        Assert.True(check.ListedInOtherOrder);
+        // It hides neither a changed factor nor a unit error.
+        Assert.Equal("U2 (row 2)", Assert.Single(Compare(combos, [], sent, [.. back[..4], ["U2", "Live", "0.5", ""]]).Mismatches).Row);
+        Assert.Contains("1000 times", Assert.Single(Compare(Springs, [], [["S2", "2.5", ""], ["S1", "7", ""]], [["S1", "7", ""], ["S2", "2500", ""]]).Mismatches).Note);
+    }
+
+    // Shaped like "Functions - Response Spectrum - User Defined" in ETABS 23.3.2, where only the first row shows damping and GUID.
+    private static readonly TableField[] Spectrum = [new("Name", "Name", null, true), new("Period", "Period", "sec", true), new("Value", "Value", "", true),
+        new("DampRatio", "Damping", "", true), new("GUID", "GUID", null, true)];
+    private static readonly string[][] Uniform = [["UnifRS", "0", "1", "0.05", "g-u"], ["UnifRS", "1", "1", "", ""]];
+
+    private static ReadBack.Result AddSpectrum(string[] damping, string[] stored, string[][]? existing = null)
+    {
+        string[][] Rows(string[] column, string guid) => column.Select((d, i) => new[] { "EC8", $"{i}", $"{i + 1}.5", d, i == 0 ? guid : "" }).ToArray();
+        existing ??= Uniform;
+        return Compare(Spectrum, existing, [.. existing, .. Rows(damping, "")], [.. Rows(stored, "g-new"), .. existing]);
+    }
+
+    [Fact]
+    public void AValueStoredOncePerRecordIsNotLost()
+    {
+        var check = AddSpectrum(["0.05", "0.05", "0.05"], ["0.05", "", ""]);
+        Assert.True(check.Verified);
+        var cells = check.Known.Where(c => c.Field == "DampRatio").ToArray();
+        Assert.Equal([("EC8 (row 4)", ReadBack.StoredOnce), ("EC8 (row 5)", ReadBack.StoredOnce)], cells.Select(c => (c.Row, c.Note)));
+
+        // Lost on the first row too, another value there, or values that differ from row to row.
+        Assert.Equal(3, AddSpectrum(["0.05", "0.05", "0.05"], ["", "", ""]).Mismatches.Length);
+        Assert.Equal(3, AddSpectrum(["0.05", "0.05", "0.05"], ["0.02", "", ""]).Mismatches.Length);
+        Assert.Equal(2, AddSpectrum(["0.05", "0.05", "0.03"], ["0.05", "", ""]).Mismatches.Length);
+        // Where the table holds a value on a later row, each row has its own, so a missing one is a loss.
+        Assert.Equal(2, AddSpectrum(["0.05", "0.05", "0.05"], ["0.05", "", ""], [Uniform[0], With(Uniform[1], 3, "0.02")]).Mismatches.Length);
+    }
+
+    [Fact]
+    public void TheOnlyRowOfASettingsTableIsComparedWithItself()
+    {
+        // SAP2000 27.1.0 "Program Control": it refused the steel code, which is the first column, and took the concrete code.
+        TableField[] fields = [new("SteelCode", "Steel", null, true), new("ConcCode", "Concrete", null, true)];
+        var check = Compare(fields, [["Old steel", "Old concrete"]], [["New steel", "New concrete"]], [["Old steel", "New concrete"]]);
+        Assert.Empty(check.MissingRows);
+        var cell = Assert.Single(check.Mismatches);
+        Assert.Equal(("SteelCode", "New steel", "Old steel", ReadBack.NotTaken + ReadBack.OldStays), (cell.Field, cell.Submitted, cell.ReadBack, cell.Note));
     }
 
     [Fact]

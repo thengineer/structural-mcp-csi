@@ -553,13 +553,16 @@ def ordinary_edits_verify(s):
         if result["unverifiedTableKeys"] or result.get("mismatches") or etabs and table not in result["verifiedTableKeys"]:
             log = pathlib.Path(result["importLogPath"]).read_text(encoding="utf-8", errors="replace")
             raise CheckFailed(f"{label}: {integrity(s, session)}, {result.get('mismatches')}, errors {result['errors']}: {log[-1500:]}")
-        flagged = [f"{c['row']} {c['field']}: {c['submitted']!r} -> {c['readBack']!r}" for t in result.get("knownChanges") or [] for c in t["examples"]]
+        flagged = [f"{f['field']} ({f['note']}, {f['cellCount']}): {'; '.join(f['examples'])}" for t in result.get("knownChanges") or [] for f in t["fields"]]
         print(f"      {label}: flagged {flagged or 'nothing'}")
         check(not result.get("approval") and integrity(s, session) == "Modified", f"{label} needs approval: {result.get('approval')}")
         return result
 
     materials = "Material Properties - Basic Mechanical Properties" if etabs else "Material Properties 02 - Basic Mechanical Properties"
     verified("unedited materials", materials, lambda rows: None)
+    # Both programs list materials by name, whatever order they were submitted in.
+    result = verified("materials in reverse order", materials, lambda rows: rows[::-1])
+    check("the list came back in another order" in pathlib.Path(result["importLogPath"]).read_text(encoding="utf-8", errors="replace"), "Order not in the log")
     # Both programs store the mass with other digits from the eighth on, and "snow" as "Snow".
     verified("typed unit mass", materials, lambda rows: rows[0].update(UnitMass="2.2483325E-07"))
     result = verified("lower-case load type", "Load Pattern Definitions", lambda rows: rows + [
@@ -568,7 +571,7 @@ def ordinary_edits_verify(s):
     verified("elastic modulus", materials, lambda rows: rows[0].update(E1="5000"))
     result = verified("unit weight", materials, lambda rows: rows[0].update(UnitWeight="0.0001"))
     # ETABS derives the mass from the weight; SAP2000 keeps the two apart.
-    listed = [c["field"] for t in result.get("knownChanges") or [] for c in t["examples"]]
+    listed = [f["field"] for t in result.get("knownChanges") or [] for f in t["fields"]]
     check(not etabs or "UnitMass" in listed, f"New mass not listed: {result}")
 
     groups, members = ("Group Definitions", "Group Assignments") if etabs else ("Groups 1 - Definitions", "Groups 2 - Assignments")
@@ -584,7 +587,12 @@ def ordinary_edits_verify(s):
         verified("concrete section", "Frame Section Property Definitions - Concrete Rectangular",
                  lambda rows: rows + [{"Name": "C12x24", "Material": "4000Psi", "t3": "24", "t2": "12", "AMod": "0.70", "I3Mod": "0.350"}])
         verified("load combination", "Load Combination Definitions", lambda rows: rows + [
-            {"Name": "U2", "Type": "Linear Add", "IsAuto": "No", "LoadName": "Dead", "SF": "1.20"}, {"Name": "U2", "LoadName": "Live", "SF": "1.60"}])
+            {"Name": "U2", "Type": "Linear Add", "IsAuto": "No", "LoadName": "Dead", "SF": "1.20"}, {"Name": "U2", "LoadName": "Live", "SF": "1.60"},
+            {"Name": "A1", "Type": "Envelope", "IsAuto": "No", "LoadName": "U2", "SF": "1"}, {"Name": "A1", "LoadName": "Dead", "SF": "1"}])
+        # ETABS shows the damping once per function.
+        result = verified("spectrum with damping on every row", "Functions - Response Spectrum - User Defined", lambda rows: rows + [
+            {"Name": "IT-RS", "Period": f"{i}", "Value": f"{1 / (i + 1):.3f}", "DampRatio": "0.05"} for i in range(4)])
+        check(any(f["field"] == "DampRatio" and "once" in f["note"] and f["cellCount"] == 3 for t in result["knownChanges"] for f in t["fields"]), f"Damping: {result}")
         verified("auto select list", "Frame Section Property Definitions - Auto Select List", lambda rows: rows + [
             {"Name": "AS1", "DesignType": "Steel", "FromFile": "No", "StartSect": "Median", "IncludedSec": "W10X100"}, {"Name": "AS1", "IncludedSec": "W12X26"}])
         verified("steel sections", "Frame Section Property Definitions - Steel I/Wide Flange", lambda rows: None)

@@ -1,4 +1,3 @@
-using System.Text.Json;
 using ModelContextProtocol.Protocol;
 using Xunit;
 
@@ -13,13 +12,14 @@ public class ChangeApprovalTests
     private static OpenDifferences Question() => OpenDifferences.UnknownState("test");
     private static ChangeApproval Fast() => new(TimeSpan.FromMilliseconds(200), TimeSpan.Zero);
 
-    private Func<ElicitRequestParams, CancellationToken, ValueTask<ElicitResult>> Answer(string action, string? answer = null) => (_, _) =>
+    private Func<ElicitRequestParams, CancellationToken, ValueTask<ElicitResult>> Answer(string action) => (form, _) =>
     {
         _forms++;
-        return ValueTask.FromResult(new ElicitResult
-        {
-            Action = action, Content = answer is null ? null : new Dictionary<string, JsonElement> { ["answer"] = JsonSerializer.SerializeToElement(answer) }
-        });
+        // The client's own buttons are the answer, so the form has no field, and its first line says what they do.
+        Assert.Empty(form.RequestedSchema!.Properties);
+        Assert.Contains("Accept =", form.Message.Split('\n')[0]);
+        Assert.Contains("Decline =", form.Message.Split('\n')[0]);
+        return ValueTask.FromResult(new ElicitResult { Action = action });
     };
 
     private async Task<(string Outcome, string Status)> Ask(ChangeApproval approval, OpenDifferences open, bool userApproved,
@@ -32,14 +32,12 @@ public class ChangeApprovalTests
     }
 
     [Theory]
-    [InlineData("accept", "Save", "form_approved", "approved")]
-    [InlineData("accept", "Don't save", "form_declined", "declined")]
-    [InlineData("accept", null, "form_declined", "declined")]
-    [InlineData("decline", null, "form_declined", "declined")]
-    [InlineData("cancel", null, "form_dismissed", "open")]
-    public async Task OnlyAClearYesInTheFormApproves(string action, string? answer, string outcome, string status)
+    [InlineData("accept", "form_approved", "approved")]
+    [InlineData("decline", "form_declined", "declined")]
+    [InlineData("cancel", "form_dismissed", "open")]
+    public async Task OnlyAClearYesInTheFormApproves(string action, string outcome, string status)
     {
-        Assert.Equal((outcome, status), await Ask(Fast(), Question(), false, Answer(action, answer)));
+        Assert.Equal((outcome, status), await Ask(Fast(), Question(), false, Answer(action)));
         Assert.Equal(status == "approved" ? 1 : 0, _approvals);
     }
 
@@ -66,11 +64,54 @@ public class ChangeApprovalTests
     }
 
     [Fact]
+    public async Task AFormTheClientAcceptsByItselfApprovesNothing()
+    {
+        var unattended = new ChangeApproval(TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(10));
+        Assert.Equal(("chat_asked", "open"), await Ask(unattended, Question(), false, Answer("accept")));
+        Assert.Equal((1, 0), (_forms, _approvals));
+    }
+
+    [Fact]
+    public async Task AFormTheClientCutsOffMovesTheQuestionToTheChat()
+    {
+        // Some clients end a tool call after a minute, with the form still open.
+        var approval = new ChangeApproval();
+        var open = Question();
+        using var call = new CancellationTokenSource();
+        var pending = approval.AskAsync(open, false, (_, _) => new(new TaskCompletionSource<ElicitResult>().Task), _ => Task.FromResult(true), call.Token);
+        // While the form is open, and after the call was cut off, there is no second form. A yes counts only once the question was in the chat.
+        Assert.Equal(("chat_asked", "open"), await Ask(approval, open, true, Answer("accept")));
+        call.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+        Assert.Equal("open", (await Ask(approval, open, false, Answer("accept"))).Status);
+        Assert.Equal(("chat_approved", "approved"), await Ask(approval, open, true, Answer("accept")));
+        Assert.Equal((0, 1), (_forms, _approvals));
+        // The next question gets a form again.
+        Assert.Equal("form_approved", (await Ask(Fast(), Question(), false, Answer("accept"))).Outcome);
+    }
+
+    [Fact]
+    public async Task TheAgentIsToldHowToCorrectATableWithoutAnApproval()
+    {
+        TableField[] fields = [new("Name", "Name", null, true)];
+        TableData table = new(["Name"], 1, ["A"]);
+        var open = OpenDifferences.InTables("ETABS", [new("T", table, table, fields, ReadBack.Compare("T", table, table, new(["Name"], 1, ["B"]), fields))], "import.log");
+        foreach (string action in new[] { "decline", "cancel" })
+        {
+            var (_, result) = await Fast().AskAsync(open, false, Answer(action), _ => Task.FromResult(true), default);
+            Assert.Contains("Correcting the same tables needs no approval", result.Message);
+        }
+        Assert.Contains("Correcting the same tables needs no approval", (await Fast().AskAsync(open, false, null, _ => Task.FromResult(true), default)).Result.Message);
+        // A model in an unknown state has no table to correct.
+        Assert.DoesNotContain("Correcting", (await Fast().AskAsync(Question(), false, null, _ => Task.FromResult(true), default)).Result.Message);
+    }
+
+    [Fact]
     public async Task AFormNobodySeesMovesTheQuestionToTheChat()
     {
         var refusing = new ChangeApproval(TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(10));
         Assert.Equal(("chat_asked", "open"), await Ask(refusing, Question(), false, Answer("cancel")));
-        Assert.Equal("open", (await Ask(refusing, Question(), false, Answer("accept", "Save"))).Status);
+        Assert.Equal("open", (await Ask(refusing, Question(), false, Answer("accept"))).Status);
         Assert.Equal(1, _forms);
 
         // Someone who needs longer than the form allows gets another form for the next question.
@@ -78,14 +119,14 @@ public class ChangeApprovalTests
         var open = Question();
         Assert.Equal("open", (await Ask(slow, open, false, (_, _) => new(new TaskCompletionSource<ElicitResult>().Task))).Status);
         Assert.Equal("approved", (await Ask(slow, open, true, Answer("cancel"))).Status);
-        Assert.Equal("approved", (await Ask(slow, Question(), false, Answer("accept", "Save"))).Status);
+        Assert.Equal("approved", (await Ask(slow, Question(), false, Answer("accept"))).Status);
     }
 
     [Fact]
     public async Task AnApprovalForDifferencesThatChangedMeanwhileDoesNotCount()
     {
         _stillOpen = false;
-        Assert.Equal("open", (await Ask(Fast(), Question(), false, Answer("accept", "Save"))).Status);
+        Assert.Equal("open", (await Ask(Fast(), Question(), false, Answer("accept"))).Status);
     }
 
     [Fact]

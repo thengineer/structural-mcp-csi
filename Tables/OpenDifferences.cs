@@ -7,15 +7,18 @@ internal sealed record OpenTable(string Key, TableData Before, TableData Submitt
 /// What CSI did differently and the user has not approved yet, with the question to ask. An approval is
 /// for exactly this object: later differences are a new one.
 /// </summary>
-internal sealed class OpenDifferences(string question, string keep, string refuse, OpenTable[] tables, string? logPath)
+/// <param name="formQuestion">Comes first in the form, because clients cut long forms off. Names what the client's Accept and Decline do.</param>
+/// <param name="chatQuestion">Comes last in the chat, where there are no buttons.</param>
+internal sealed class OpenDifferences(string details, string formQuestion, string chatQuestion, OpenTable[] tables, string? logPath)
 {
-    internal string Question => question;
-    internal string Keep => keep;
-    internal string Refuse => refuse;
+    internal string Question => $"{details}\n{chatQuestion}";
+    internal string FormText => $"{formQuestion}\n{details}";
     internal OpenTable[] Tables => tables;
     internal string? LogPath => logPath;
     /// <summary>The question went to the chat, so an answer from there counts. Otherwise only the form does.</summary>
     internal bool AskedInChat { get; set; }
+    /// <summary>A form for this was shown and never came back: the client ended the call first, or it is still waiting.</summary>
+    internal bool FormPending { get; set; }
 
     private const int ShownCells = 3, ShownGroups = 12, ShownNames = 10;
 
@@ -36,19 +39,20 @@ internal sealed class OpenDifferences(string question, string keep, string refus
             }
             if (changed.Length > ShownGroups) lines.Add($"- {changed.Skip(ShownGroups).Sum(g => g.Count())} more changed values in {changed.Skip(ShownGroups).Select(g => g.Key.Field).Distinct().Count()} other fields");
             if (check.MissingRows.Length > 0) lines.Add($"- Rows that are not in the model: {Names(check.MissingRows)}");
-            if (check.OrderDiffers) lines.Add($"- The {ReadBack.OrderChanged}, which can change their meaning");
+            if (check.ReorderedRecords.Length > 0) lines.Add($"- {ReadBack.OrderText(check.ReorderedRecords)}, which can change their meaning");
         }
         lines.Add($"Every difference is listed in {logPath}");
-        lines.Add("Keep these values?");
-        return new(string.Join("\n", lines), "Keep", "Don't keep", tables, logPath);
+        return new(string.Join("\n", lines), $"Keep what {product} changed? Accept = keep it. Decline = do not keep it.", "Keep these values?", tables, logPath);
     }
 
     internal static OpenDifferences UnknownState(string? detail) => new(
-        $"It could not be verified what this model now contains: {detail}\nSave it as it is? This overwrites the model file.",
-        "Save", "Don't save", [], null);
+        $"It could not be verified what this model now contains: {detail}",
+        "Save this model as it is? Accept = save and overwrite the model file. Decline = do not save.",
+        "Save it as it is? This overwrites the model file.", [], null);
 
-    private static string Change(CellDifference cell) =>
-        $"{cell.Row}, {cell.Field}{(cell.Units is null ? "" : $" [{cell.Units}]")}: {Shown(cell.Submitted)} → {Shown(cell.ReadBack)}";
+    private static string Change(CellDifference cell) => $"{cell.Row}, {cell.Field}{(cell.Units is null ? "" : $" [{cell.Units}]")}: {Values(cell)}";
+
+    internal static string Values(CellDifference cell) => $"{Shown(cell.Submitted)} → {Shown(cell.ReadBack)}";
 
     private static string Shown(string value) => value.Length == 0 ? "(empty)" : value;
 

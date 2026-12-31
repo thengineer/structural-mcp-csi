@@ -192,6 +192,7 @@ internal static class CsiTableExchange
                         open.Add(first is null ? new(item.Key, item.Before, item.Data, item.Fields, check) : first with { Check = check });
                     foreach (var cell in check.Rounded.Concat(check.Known)) logFile.WriteLine($"'{item.Key}': {Line(cell)}");
                     foreach (var cell in check.Mismatches) logFile.WriteLine($"'{item.Key}': MISMATCH {Line(cell)}");
+                    if (check.ListedInOtherOrder) logFile.WriteLine($"'{item.Key}': the list came back in another order.");
                     if (check.Known.Length > 0) adjusted.Add(Shown(item.Key, check.Known));
                     if (check.Verified)
                     {
@@ -204,17 +205,18 @@ internal static class CsiTableExchange
                     {
                         logFile.WriteLine($"All submitted rows are present. CSI kept {check.KeptRows.Length} row(s) the edit left out: {string.Join(", ", check.KeptRows)}. " +
                             $"CSI added {check.AddedRows.Length} row(s): {string.Join(", ", check.AddedRows)}.");
-                        differences.Add(new(item.Key, Capped(check.KeptRows, 10, ""), Capped(check.AddedRows, 10, "")));
+                        differences.Add(new(item.Key, Capped(Counted(check.KeptRows), 10, ""), Capped(Counted(check.AddedRows), 10, "")));
                         continue;
                     }
                     if (check.MissingRows.Length > 0) logFile.WriteLine($"Submitted rows not in the model: {string.Join(", ", check.MissingRows)}.");
-                    if (check.OrderDiffers) logFile.WriteLine($"'{item.Key}': {ReadBack.OrderChanged}, which can change their meaning.");
+                    string? order = check.ReorderedRecords.Length > 0 ? ReadBack.OrderText(check.ReorderedRecords) : null;
+                    if (order is not null) logFile.WriteLine($"'{item.Key}': {order}, which can change their meaning.");
                     if (firstMismatch.Length == 0)
                         firstMismatch = $" '{item.Key}': " + (check.Mismatches.Length > 0
                             ? $"{Line(check.Mismatches[0])}{(check.Mismatches.Length > 1 ? $", and {check.Mismatches.Length - 1} more" : "")}."
-                            : check.MissingRows.Length > 0 ? $"submitted rows are missing: {string.Join(", ", Capped(check.MissingRows, 10, ""))}." : $"{ReadBack.OrderChanged}.");
+                            : check.MissingRows.Length > 0 ? $"submitted rows are missing: {string.Join(", ", Capped(check.MissingRows, 10, ""))}." : $"{order}.");
                     mismatches.Add(new(item.Key, check.Mismatches.Length, check.Mismatches.Take(ShownCells).ToArray(),
-                        check.MissingRows.Length > 0 ? Capped(check.MissingRows, 10, "") : null, check.OrderDiffers ? ReadBack.OrderChanged : null));
+                        check.MissingRows.Length > 0 ? Capped(check.MissingRows, 10, "") : null, order));
                     if (item.Key == "Load Pattern Definitions - Auto Seismic - User Coefficient")
                     {
                         var missing = MissingUserCoefficientPatterns(item.Data, actual);
@@ -381,14 +383,20 @@ internal static class CsiTableExchange
 
     private static int IdColumn(TableData table) => Array.FindIndex(table.FieldKeys, key => key is "GUID" or "UniqueName");
 
-    private const int ShownCells = 20;
+    private const int ShownCells = 20, ShownExamples = 3;
 
     private static string Line(CellDifference cell) =>
         $"{cell.Row}, {cell.Field}{(cell.Units is null ? "" : $" [{cell.Units}]")}: submitted '{cell.Submitted}', read back '{cell.ReadBack}' ({cell.Note})";
 
-    // Every value CSI chose, once per column. New colors and IDs differ in each row, so one example is enough.
+    // A few values per column. New colors and IDs differ in each row and say nothing, so one is enough there.
     private static TableAdjustments Shown(string key, CellDifference[] cells) =>
-        new(key, cells.Length, cells.GroupBy(cell => (cell.Field, cell.Note, cell.Field is "GUID" or "Color" ? "" : cell.ReadBack)).Select(g => g.First()).Take(2 * ShownCells).ToArray());
+        new(key, cells.Length, cells.GroupBy(cell => (cell.Field, cell.Units, cell.Note)).Take(ShownCells).Select(g => new FieldAdjustments(g.Key.Field, g.Key.Units, g.Key.Note, g.Count(),
+            g.DistinctBy(cell => (cell.Submitted, cell.ReadBack)).Take(g.Key.Field is "GUID" or "Color" ? 1 : ShownExamples)
+                .Select(cell => $"{cell.Row}: {OpenDifferences.Values(cell)}").ToArray())).ToArray());
+
+    /// <summary>Each name once, with the number of rows that share it.</summary>
+    private static string[] Counted(string[] names) =>
+        names.GroupBy(name => name).Select(g => g.Count() == 1 ? g.Key : $"{g.Key} ({g.Count()} rows)").ToArray();
 
     private static string[] Capped(string[] items, int limit, string where) =>
         items.Length <= limit ? items : [.. items.Take(limit), $"and {items.Length - limit} more{where}"];

@@ -110,9 +110,9 @@ Every workflow reveals something new: a place where an agent gets stuck, or a li
 
 ETABS and SAP2000 sometimes store something else than they were told. After every table edit, the server compares the whole table with what was submitted:
 
-- **Rounding** and capitalization are accepted.
+- **Rounding**, capitalization and lists sorted by name are accepted.
 - **Minor changes**, such as a unit mass adjusted to the unit weight, are reported to the assistant, and work continues.
-- **Major changes**, such as an ignored edit or a possible unit error, need your approval. Until then the server does not edit further, run an analysis or a design, or save the model. If your AI client cannot show forms, the assistant asks you in the chat.
+- **Major changes**, such as an ignored edit or a possible unit error, need your approval. Until then the server does not edit further, run an analysis or a design, or save the model. You are asked in a form: Accept keeps what ETABS or SAP2000 stored, Decline does not. If your AI client cannot show forms, the assistant asks you in the chat.
 
 This does not replace your own check of the model and its results.
 

@@ -81,8 +81,8 @@ public class TableExchangeTests : IDisposable
 
     private int StageCells(string key, ref int version, ref string[] fields, int rows, ref string[] cells)
     {
-        Assert.Equal(1, rows);
-        _staged[key] = Assert.Single(cells);
+        Assert.Equal(rows, cells.Length);
+        _staged[key] = string.Join("\r\n", cells);
         _afterStage?.Invoke();
         return 0;
     }
@@ -159,10 +159,9 @@ public class TableExchangeTests : IDisposable
         Assert.Equal(new[] { "Second" }, result.UnverifiedTableKeys);
         Assert.Equal(ModelIntegrity.NeedsApproval, _session.Integrity);
         Assert.Contains(result.ImportLogPath, _session.IntegrityDetail);
-        Assert.Contains("Rows that are not in the model: South", result.Approval!.Message);
+        Assert.Contains("- South, Name: South → B (CSI did not take the edited value; the old value stays)", result.Approval!.Message);
         var mismatch = Assert.Single(result.Mismatches!);
         Assert.Equal("Second", mismatch.TableKey);
-        Assert.Equal(new[] { "South" }, mismatch.MissingRows);
         Assert.Contains("South", File.ReadAllText(result.ImportLogPath));
         Assert.Throws<McpException>(() => CsiTableExchange.ApplyDatabase(_session, _folder.FullName, keys));
         Assert.Equal(1, _applies);
@@ -206,8 +205,9 @@ public class TableExchangeTests : IDisposable
         CsiTableExchange.ReadDatabase(_session, _folder.FullName, ["First"], TableReadMode.ForEditing);
         _afterApply = () => _live["First"] = "Blue";
         var result = CsiTableExchange.ApplyDatabase(_session, _folder.FullName, ["First"]);
-        var change = Assert.Single(Assert.Single(result.KnownChanges!).Examples);
-        Assert.Equal(("Red", "Blue", ReadBack.NewLabel), (change.Submitted, change.ReadBack, change.Note));
+        var change = Assert.Single(Assert.Single(result.KnownChanges!).Fields);
+        Assert.Equal(("Color", ReadBack.NewLabel, 1), (change.Field, change.Note, change.CellCount));
+        Assert.EndsWith(": Red → Blue", Assert.Single(change.Examples));
         Assert.Null(result.Approval);
         Assert.Null(result.Mismatches);
         Assert.Equal(ModelIntegrity.Modified, _session.Integrity);
@@ -280,6 +280,29 @@ public class TableExchangeTests : IDisposable
         Assert.Null(result.Approval);
         Assert.Equal(ModelIntegrity.Modified, _session.Integrity);
         Assert.Contains("StillUsed", File.ReadAllText(result.ImportLogPath));
+    }
+
+    [Fact]
+    public void ManyRowsOfOneNameAndManyFilledInValuesStayShort()
+    {
+        _live["First"] = "North";
+        CsiTableExchange.ReadDatabase(_session, _folder.FullName, ["First"], TableReadMode.ForEditing);
+        _afterApply = () => _live["First"] = "North" + string.Concat(Enumerable.Repeat("\r\nW000", 212));
+        var difference = Assert.Single(CsiTableExchange.ApplyDatabase(_session, _folder.FullName, ["First"]).TablesWithDifferences!);
+        Assert.Equal(new[] { "W000 (212 rows)" }, difference.RowsAddedByCsi);
+    }
+
+    [Fact]
+    public void AListInAnotherOrderIsOnlyLogged()
+    {
+        _live["First"] = "North";
+        var export = CsiTableExchange.ReadDatabase(_session, _folder.FullName, ["First"], TableReadMode.ForEditing);
+        File.WriteAllText(export[0].CsvPath, "Name\r\nNorth\r\nEast\r\n");
+        _afterApply = () => _live["First"] = "East\r\nNorth";
+        var result = CsiTableExchange.ApplyDatabase(_session, _folder.FullName, ["First"]);
+        Assert.Equal(new[] { "First" }, result.VerifiedTableKeys);
+        Assert.Null(result.Approval);
+        Assert.Contains("the list came back in another order", File.ReadAllText(result.ImportLogPath));
     }
 
     [Fact]

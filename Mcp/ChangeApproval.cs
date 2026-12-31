@@ -1,4 +1,3 @@
-using System.Text.Json;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 
@@ -13,7 +12,7 @@ public sealed class ChangeApproval
     private readonly TimeSpan _timeout, _fastestPerson;
     private volatile bool _formsFail;
 
-    public ChangeApproval() : this(ClientForm.Timeout, ClientForm.FastestPerson) { }
+    public ChangeApproval() : this(ClientForm.DecisionTimeout, ClientForm.FastestPerson) { }
     internal ChangeApproval(TimeSpan timeout, TimeSpan fastestPerson) => (_timeout, _fastestPerson) = (timeout, fastestPerson);
 
     internal Task<(string Outcome, ApprovalResult Result)> AskAsync(McpServer server, CsiSessions sessions, Guid sessionId, OpenDifferences open,
@@ -28,45 +27,43 @@ public sealed class ChangeApproval
         // An answer from the chat counts only for a question that was asked there.
         if (userApproved && open.AskedInChat)
             return await Approved("chat_approved", "Approved by the user in the chat, as passed on by the AI assistant");
-        if (elicit is not null && !_formsFail)
+        // A client that ends tool calls after a minute would cut the next form off as well.
+        if (elicit is not null && !_formsFail && !open.FormPending)
         {
-            var (outcome, answer) = await ClientForm.AskAsync(elicit, Form(open), _timeout, _fastestPerson, cancellationToken).ConfigureAwait(false);
-            if (outcome == ClientForm.Answered)
-                outcome = answer!.Content is { } content && content.TryGetValue("answer", out var value) && value.ValueKind == JsonValueKind.String &&
-                    value.GetString() == open.Keep ? "form_approved" : ClientForm.Declined;
+            open.FormPending = true;
+            var (outcome, _) = await ClientForm.AskAsync(elicit, Form(open), _timeout, _fastestPerson, cancellationToken, acceptIsTheAnswer: true).ConfigureAwait(false);
+            open.FormPending = false;
             switch (outcome)
             {
-                case "form_approved": return await Approved(outcome, "Approved by the user in the form");
+                case ClientForm.Answered: return await Approved("form_approved", "Approved by the user in the form");
                 case ClientForm.Declined:
                     open.AskedInChat = false;
-                    return (outcome, new("declined", "The user did not approve. Ask what they want instead: correct the same tables with another import, or close with saveChanges=false, " +
-                        $"which also discards all other unsaved changes. Until then edits, analysis, design and saving are refused.\n\n{open.Question}"));
+                    return (outcome, new("declined", $"The user did not approve. Ask what they want instead. {Hold(open)}\n\n{open.Question}"));
                 case ClientForm.Dismissed:
                     return (outcome, new("open", "The user closed the form without an answer. Show them the differences and ask what to do; approve_changes shows the form again. " +
-                        $"Until then edits, analysis, design and saving are refused.\n\n{open.Question}"));
+                        $"{Hold(open)}\n\n{open.Question}"));
                 case ClientForm.AutoRefused: _formsFail = true; break;
             }
         }
         open.AskedInChat = true;
         return ("chat_asked", new("open", "The user has to decide. Show them this question word for word and end your turn. Call approve_changes with userApproved=true only after they agree; " +
-            $"never answer for them. Until then edits, analysis, design and saving are refused.\n\n{open.Question}"));
+            $"never answer for them. {Hold(open)}\n\n{open.Question}"));
 
         async Task<(string, ApprovalResult)> Approved(string outcome, string how) => await approve(how).ConfigureAwait(false)
             ? (outcome, new("approved", $"{how}."))
             : ("chat_asked", new("open", "The open differences changed in the meantime. Call approve_changes again."));
     }
 
+    /// <summary>What is refused until then, and the ways out other than an approval.</summary>
+    private static string Hold(OpenDifferences open) => open.Tables.Length == 0
+        ? "Until then edits, analysis, design and saving are refused. Closing with saveChanges=false discards all unsaved changes."
+        : "Until then other edits, analysis, design and saving are refused. Correcting the same tables needs no approval: read_database (ForEditing), then apply_database " +
+            "with a value CSI can store; importing what it stored now does not settle it. Closing with saveChanges=false discards all unsaved changes.";
+
+    // No field: the client's own Accept and Decline are the answer. A choice above them made people decide twice.
     private static ElicitRequestParams Form(OpenDifferences open) => new()
     {
-        Message = open.Question,
-        RequestedSchema = new()
-        {
-            Required = ["answer"],
-            Properties = new Dictionary<string, ElicitRequestParams.PrimitiveSchemaDefinition>
-            {
-                // Nothing is preselected: this has to be a decision.
-                ["answer"] = new ElicitRequestParams.UntitledSingleSelectEnumSchema { Title = "Your decision", Enum = [open.Keep, open.Refuse] }
-            }
-        }
+        Message = open.FormText,
+        RequestedSchema = new() { Properties = new Dictionary<string, ElicitRequestParams.PrimitiveSchemaDefinition>() }
     };
 }
