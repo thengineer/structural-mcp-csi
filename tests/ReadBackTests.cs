@@ -294,6 +294,27 @@ public class ReadBackTests
     }
 
     [Fact]
+    public void ANewRowThatReplacesATablesOnlyRowIsNotAnEditOfThatRow()
+    {
+        // ETABS 23.3.2 "Pier Label Definitions": the only row was replaced by a new one with the GUID left empty, and ETABS gave it one.
+        TableField[] fields = [new("Name", "Name", null, true), new("Color", "Color", null, true), new("GUID", "GUID", null, true)];
+        var check = Compare(fields, [["P1", "Yellow", "g-old"]], [["CORE", "Blue", ""]], [["CORE", "Blue", "g-new"]]);
+        Assert.Empty(check.Mismatches);
+        Assert.Empty(check.NotApplied);
+        Assert.Empty(check.MissingRows);
+        var cell = Assert.Single(check.Known);
+        Assert.Equal(("CORE", "GUID", "", "g-new", ReadBack.FilledIn), (cell.Row, cell.Field, cell.Submitted, cell.ReadBack, cell.Note));
+        Assert.True(check.Verified);
+        // A value CSI stores differently in that new row has no old value to compare with.
+        Assert.Equal(ReadBack.NotTaken + ReadBack.OtherStored,
+            Assert.Single(Compare(fields, [["P1", "Yellow", "g-old"]], [["CORE", "Blue", ""]], [["CORE", "Yellow", "g-new"]]).Mismatches).Note);
+        // With the exported GUID it is the old row, renamed. CSI refused the name: the old one stays.
+        var renamed = Compare(fields, [["P1", "Yellow", "g-old"]], [["CORE", "Yellow", "g-old"]], [["P1", "Yellow", "g-old"]]);
+        Assert.Empty(renamed.MissingRows);
+        Assert.Equal(("Name", "CORE", "P1"), Assert.Single(renamed.NotApplied) is var name ? (name.Field, name.Submitted, name.ReadBack) : default);
+    }
+
+    [Fact]
     public void TheOnlyRowOfASettingsTableIsComparedWithItself()
     {
         // SAP2000 27.1.0 "Program Control": it refused the steel code, which is the first column, and took the concrete code.

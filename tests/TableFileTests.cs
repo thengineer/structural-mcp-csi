@@ -96,7 +96,23 @@ public class TableFileTests
 
     private static (int, string) LeftOut(TableData current, TableData submitted)
     {
-        var (count, labels) = CsiTableExchange.RowsLeftOut(current, submitted);
+        var (count, labels, _) = CsiTableExchange.RowsLeftOut(current, submitted);
         return (count, string.Join(",", labels));
+    }
+
+    [Fact]
+    public void ARowLeftOutByItsGuidIsNotReportedAsIfItsNameWereMissing()
+    {
+        // ETABS 23.3.2: an agent kept the name of the only row and wrote a GUID of its own. The error named the row, which was in the file.
+        TableData current = new(["Name", "Color", "GUID"], 1, ["CORE", "Blue", "g-etabs"]), submitted = new(["Name", "Color", "GUID"], 1, ["CORE", "Blue", "g-own"]);
+        var (count, labels, identifier) = CsiTableExchange.RowsLeftOut(current, submitted);
+        Assert.Equal((1, "CORE", "GUID"), (count, Assert.Single(labels), identifier));
+        string message = CsiTableExchange.LeftOutText(count, labels, identifier);
+        Assert.StartsWith("the CSV leaves out 1 existing row (CORE), which would delete it. This table's rows are identified by GUID, not by name:", message);
+        Assert.EndsWith("or set deleteMissingRows=true to delete.", message);
+        // Without an identifier only the number of rows is compared, and the message says nothing about one.
+        var names = CsiTableExchange.RowsLeftOut(new(["Name"], 2, ["A", "B"]), new(["Name"], 1, ["A"]));
+        Assert.Null(names.Identifier);
+        Assert.DoesNotContain("identified", CsiTableExchange.LeftOutText(names.Count, names.Labels, names.Identifier));
     }
 }

@@ -554,7 +554,7 @@ def analysis_and_results(s):
     s.close(session, saveChanges=False)
 
 
-def edit_table(s, session, table, edit):
+def edit_table(s, session, table, edit, **arguments):
     """Export, change the rows with edit(rows), apply, and return the result."""
     directory, path, rows = s.read_table(session, table, mode="ForEditing")
     with open(path, encoding="utf-8-sig", newline="") as file:
@@ -564,7 +564,7 @@ def edit_table(s, session, table, edit):
         writer = csv.DictWriter(file, fieldnames=header, restval="")
         writer.writeheader()
         writer.writerows(rows)
-    return s.call("apply_database", sessionId=session, directory=directory, tableKeys=[table])
+    return s.call("apply_database", sessionId=session, directory=directory, tableKeys=[table], **arguments)
 
 
 def ordinary_edits_verify(s):
@@ -573,8 +573,8 @@ def ordinary_edits_verify(s):
     s.call("set_present_units", sessionId=session, units="kip_in_F")
     etabs = s.product == "ETABS"
 
-    def verified(label, table, edit):
-        result = edit_table(s, session, table, edit)
+    def verified(label, table, edit, **arguments):
+        result = edit_table(s, session, table, edit, **arguments)
         # SAP2000 may add its default materials along the way; the submitted rows still have to be right.
         if result["unverifiedTableKeys"] or result.get("mismatches") or etabs and table not in result["verifiedTableKeys"]:
             log = pathlib.Path(result["importLogPath"]).read_text(encoding="utf-8", errors="replace")
@@ -622,6 +622,19 @@ def ordinary_edits_verify(s):
         verified("auto select list", "Frame Section Property Definitions - Auto Select List", lambda rows: rows + [
             {"Name": "AS1", "DesignType": "Steel", "FromFile": "No", "StartSect": "Median", "IncludedSec": "W10X100"}, {"Name": "AS1", "IncludedSec": "W12X26"}])
         verified("steel sections", "Frame Section Property Definitions - Steel I/Wide Flange", lambda rows: None)
+        # A new row that takes the place of a table's only row gets its GUID from ETABS, like any other new row.
+        piers = "Pier Label Definitions"
+        only = s.read_table(session, piers, mode="ForEditing")[2]
+        check(len(only) == 1 and only[0]["GUID"], f"Expected one pier label with a GUID: {only}")
+        result = verified("new row in place of the only one", piers, lambda rows: [{"Name": "CORE", "Color": "Blue"}], deleteMissingRows=True)
+        check(any(f["field"] == "GUID" and "filled in" in f["note"] for t in result.get("knownChanges") or [] for f in t["fields"]), f"GUID not listed: {result}")
+        # With a GUID of its own under the same name it is a new row again, and the refusal says why the old one counts as left out.
+        try:
+            edit_table(s, session, piers, lambda rows: rows[0].update(GUID="0f8fad5b-d9cb-469f-a165-70867728950e"))
+            raise CheckFailed("A row with another GUID was not taken for a new row")
+        except ToolError as error:
+            check("rows_left_out" in str(error) and "identified by GUID" in str(error), f"rows_left_out: {error}")
+        check(integrity(s, session) == "Modified", "A refused import changed the session")
         # ETABS 23 ignores a steel code name it does not know and reports no error: the old code stays.
         control = "Program Control"
         result = edit_table(s, session, control, lambda rows: rows[0].update(StlFrmCode="EN 1993-1-1-2005"))

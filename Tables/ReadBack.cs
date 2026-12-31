@@ -69,8 +69,9 @@ internal static partial class ReadBack
             return new([], [], [new("(all rows)", "(columns)", null, string.Join(", ", submitted.FieldKeys), string.Join(", ", actual.FieldKeys), "the table has other columns")], [], [], [], []);
         Row[] sent = Row.Of(submitted), back = Row.Of(actual), old = Row.Of(before);
         var table = new Comparison(submitted.FieldKeys, fields, old, sent, back);
-        // A table of settings has one row, whose first column can be the setting that was edited.
-        bool single = sent.Length == 1 && back.Length == 1 && old.Length == 1;
+        // A table of settings has one row, whose first column can be the setting that was edited. A row with another GUID
+        // than the old one, or with none, is not that row: it is a new one that takes its place.
+        bool single = sent.Length == 1 && back.Length == 1 && old.Length == 1 && table.SameRow(old[0], sent[0]);
         // The rows as they were exported, to tell an edited cell from one nobody touched.
         var origin = single ? new() { [sent[0]] = old[0] } : Pair(table, sent, old, (_, _) => false).Pairs;
         var (pairs, unmatched) = single ? (new() { [sent[0]] = back[0] }, []) : Pair(table, sent, back, (row, other) => table.Differences(origin.GetValueOrDefault(row), row, other).All(d => d.Kind != Difference.Changed));
@@ -232,6 +233,13 @@ internal static partial class ReadBack
         }
 
         internal bool HasIdentifier(Row[] rows) => Identifiers.Any(column => Unique(rows, column).Count == rows.Length);
+
+        /// <summary>Whether a submitted row is the exported one, going by GUID or unique name. Where the exported row has neither, nothing tells them apart.</summary>
+        internal bool SameRow(Row exported, Row submitted)
+        {
+            var known = Identifiers.Where(column => exported.Cells[column].Length > 0).ToArray();
+            return known.Length == 0 || known.Any(column => exported.Cells[column].Equals(submitted.Cells[column], StringComparison.OrdinalIgnoreCase));
+        }
 
         /// <summary>The label rows are matched by. A measured first column is no label: its value may be what changed.</summary>
         internal string GroupOf(Row row) => _kinds[0] == Kind.Measured ? "" : row.Cells[0];

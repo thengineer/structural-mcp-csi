@@ -110,12 +110,7 @@ internal static class CsiTableExchange
             // A CSV replaces its whole table, so a row left out is a row deleted. Writing only the
             // new rows is an easy mistake; deleting has to be asked for.
             if (!deleteMissingRows && RowsLeftOut(current, submitted) is { Count: > 0 } leftOut)
-            {
-                string shown = leftOut.Labels.Length == 0 ? "" :
-                    $" ({string.Join(", ", leftOut.Labels.Take(10))}{(leftOut.Labels.Length > 10 ? $" and {leftOut.Labels.Length - 10} more" : "")})";
-                throw new McpException($"rows_left_out: '{key}': the CSV leaves out {leftOut.Count} existing row{(leftOut.Count == 1 ? "" : "s")}{shown}, which would delete " +
-                    $"{(leftOut.Count == 1 ? "it" : "them")}. Nothing was applied. Keep the exported rows and add or edit, or set deleteMissingRows=true to delete.");
-            }
+                throw new McpException($"rows_left_out: '{key}': {LeftOutText(leftOut.Count, leftOut.Labels, leftOut.Identifier)}");
             pending.Add(new(key, path, version, current, submitted, fields));
         }
 
@@ -289,7 +284,18 @@ internal static class CsiTableExchange
     /// (GUID or UniqueName) each one is found exactly, so renamed, edited and reordered rows are
     /// not counted. Without one, only a lower row count is certain; labels that are gone are named.
     /// </summary>
-    internal static (int Count, string[] Labels) RowsLeftOut(TableData current, TableData submitted)
+    /// <param name="identifier">The column the rows were matched by, or null if only their number could be compared.</param>
+    internal static string LeftOutText(int count, string[] labels, string? identifier)
+    {
+        string shown = labels.Length == 0 ? "" : $" ({string.Join(", ", labels.Take(10))}{(labels.Length > 10 ? $" and {labels.Length - 10} more" : "")})";
+        // The row is named by its label, and the CSV may hold a row with that label.
+        string matched = identifier is null ? "" :
+            $"This table's rows are identified by {identifier}, not by name: a row with another {identifier} or none is a new row, also under the name of an existing one. ";
+        return $"the CSV leaves out {count} existing row{(count == 1 ? "" : "s")}{shown}, which would delete {(count == 1 ? "it" : "them")}. " +
+            $"{matched}Nothing was applied. Keep the exported rows and add or edit, or set deleteMissingRows=true to delete.";
+    }
+
+    internal static (int Count, string[] Labels, string? Identifier) RowsLeftOut(TableData current, TableData submitted)
     {
         int width = current.FieldKeys.Length, id = IdColumn(current);
         var rows = Enumerable.Range(0, current.RowCount);
@@ -300,13 +306,13 @@ internal static class CsiTableExchange
             {
                 var kept = Enumerable.Range(0, submitted.RowCount).Select(row => submitted.Cells[row * width + id]).ToHashSet(StringComparer.Ordinal);
                 var gone = RowLabels(current, rows.Where(row => !kept.Contains(ids[row])).ToArray());
-                return (gone.Length, gone);
+                return (gone.Length, gone, current.FieldKeys[id]);
             }
         }
         int fewer = current.RowCount - submitted.RowCount;
-        if (fewer <= 0) return (0, []);
+        if (fewer <= 0) return (0, [], null);
         var remaining = RowLabels(submitted, Enumerable.Range(0, submitted.RowCount).ToArray()).ToHashSet(StringComparer.Ordinal);
-        return (fewer, RowLabels(current, rows.ToArray()).Where(label => !remaining.Contains(label)).Distinct().ToArray());
+        return (fewer, RowLabels(current, rows.ToArray()).Where(label => !remaining.Contains(label)).Distinct().ToArray(), null);
     }
 
     private static string[] RowLabels(TableData table, int[] rows)
