@@ -46,6 +46,10 @@ PROFILES = {
         "area_table": "Area Section Assignments",
         "pattern_type_field": "DesignType",
         "vertical_reaction": "F3",
+        "load_table": "Joint Loads - Force",
+        # Field names of one joint load; None = the first joint, "" = the dead load pattern.
+        "load_row": {"Joint": None, "LoadPat": "", "CoordSys": "GLOBAL", "F1": "0", "F2": "0", "F3": "-10",
+                     "M1": "0", "M2": "0", "M3": "0"},
     },
     "ETABS": {
         "extension": ".edb",
@@ -61,6 +65,9 @@ PROFILES = {
         "area_section": "Slab1",
         "pattern_type_field": "Type",
         "vertical_reaction": "FZ",
+        "load_table": "Joint Loads Assignments - Force",
+        "load_row": {"UniqueName": None, "LoadPattern": "", "FX": "0", "FY": "0", "FZ": "-10", "MX": "0", "MY": "0",
+                     "MZ": "0", "XDim": "0", "YDim": "0"},
         "combo_table": "Load Combination Definitions",
         # None = the dead load case name of the model under test.
         "combo_row": {"Name": "IT-COMBO", "Type": "Linear Add", "IsAuto": "No", "LoadName": None, "SF": "1"},
@@ -301,7 +308,7 @@ def refused(s, name, **arguments):
 
 
 def errors_say_what_to_do(s):
-    """Wrong names get a hint, and an empty table is called empty."""
+    """Wrong names get a hint."""
     session = s.new_template_model("errors", "geometry_template")
     _, _, assignments = s.read_table(session, s.profile["section_table"])
     section_column = column(assignments, "AnalSect", "SectProp", "Sect")
@@ -312,12 +319,6 @@ def errors_say_what_to_do(s):
     check("unknown_section: " in text and "Frame row 1" in text and f"'{section}'" in text, f"No section hint: {text}")
     text = refused(s, "read_database", sessionId=session, absDirectory=str(s.folder), tableKeys=[s.profile["frame_table"] + "s"])
     check("unknown_table: " in text and f"'{s.profile['frame_table']}'" in text, f"No table hint: {text}")
-    if s.product == "SAP2000":
-        # ETABS exports an empty table as a header; SAP2000 27 fails or writes another table instead.
-        for mode in ("Display", "ForEditing"):
-            text = refused(s, "read_database", sessionId=session, directory=str(s.folder),
-                           tableKeys=["Area Material Temperatures"], mode=mode)
-            check("table_empty: " in text, f"{mode} of an empty table: {text}")
     s.close(session, saveChanges=False)
 
 
@@ -680,6 +681,83 @@ def append_row(path, values):
         csv.writer(file).writerows(rows)
 
 
+def empty_tables(s):
+    """Fill an empty table, empty it again, and learn why result tables have no rows."""
+    session = s.new_template_model("empty", "geometry_template")
+    table = s.profile["load_table"]
+    reactions, cuts = "Joint Reactions", "Section Cut Forces - Analysis"
+
+    def show(*tables, **arguments):
+        directory = tempfile.mkdtemp(dir=s.folder, prefix="export-")
+        exports = s.call("read_database", sessionId=session, absDirectory=directory, tableKeys=list(tables), **arguments)
+        return {e["tableKey"]: (e["rowCount"], e.get("emptyReason") or "") for e in exports}
+
+    def state():
+        return next(i for i in s.server.tool("list_sessions") if i["sessionId"] == session)["integrity"]
+
+    supports = "Joint Restraint Assignments" if s.product == "SAP2000" else "Joint Assignments - Restraints"
+    shown = show(reactions, cuts, table, supports)
+    check(all(shown[k][0] == 0 and shown[k][1].startswith("Not analyzed") for k in (reactions, cuts)), f"Before analysis: {shown}")
+    check(shown[table][0] == 0 and "no data of this kind" in shown[table][1], f"Empty loads: {shown}")
+    check(shown[supports][0] > 0 and not shown[supports][1], f"Filled table: {shown}")
+
+    _, _, joints = s.read_table(session, supports)
+    joint = joints[0][column(joints, "UniqueName", "Joint")]
+    dead = next(c for c in s.call("list_result_selections", sessionId=session)["cases"] if c.lower() == "dead")
+    directory, path, rows = s.read_table(session, table, mode="ForEditing")
+    check(rows == [], f"Loads in a new model: {rows}")
+    append_row(path, {k: joint if v is None else v or dead for k, v in s.profile["load_row"].items()})
+    result = s.call("apply_database", sessionId=session, absDirectory=directory, tableKeys=[table])
+    check(result["errors"] == 0 and result["verifiedTableKeys"] == [table], f"Load not verified: {result}")
+    check(state() == "Modified", f"Session is {state()} after adding a load")
+    directory, path, rows = s.read_table(session, table, mode="ForEditing")
+    force = s.profile["vertical_reaction"]
+    check(len(rows) == 1 and float(rows[0][force]) == -10, f"Load read back: {rows}")
+
+    with open(path, "rb") as file:
+        header = file.readline()
+    pathlib.Path(path).write_bytes(header)
+    result = s.call("apply_database", sessionId=session, absDirectory=directory, tableKeys=[table], deleteMissingRows=True)
+    check(result["errors"] == 0 and result["verifiedTableKeys"] == [table], f"Deletion not verified: {result}")
+    check(state() == "Modified" and show(table)[table][0] == 0, "The load is still there")
+
+    run = s.call("run_analysis", sessionId=session, cases=[dead])
+    check(run["outcome"].startswith("Completed"), f"Analysis: {run}")
+    shown = show(reactions, cuts)
+    # SAP2000 selects no case for display after an analysis; ETABS 23 selects the finished ones.
+    if s.product == "SAP2000":
+        check(shown[reactions][0] == 0 and "selected for display" in shown[reactions][1] and dead in shown[reactions][1], f"No case selected: {shown}")
+    else:
+        check(shown[reactions][0] > 0 and not shown[reactions][1], f"Reactions: {shown}")
+    check(shown[cuts][0] == 0 and shown[cuts][1].startswith("Analyzed") and "modal" in shown[cuts][1].lower(), f"No section cuts: {shown}")
+    shown = show(reactions, cuts, cases=[dead])
+    check(shown[reactions][0] > 0 and shown[cuts][0] == 0 and shown[cuts][1].startswith("Analyzed"), f"With {dead}: {shown}")
+    s.close(session, saveChanges=False)
+
+
+def first_joint_in_an_empty_table(s):
+    """SAP2000 27 gives the joint table another header once it has rows; that must not look like a change."""
+    session = s.opened(s.call("new_blank_model", installationId=s.id, absModelPath=s.model("joint"), units="kN_m_C"))
+    table = "Joint Coordinates"
+    directory, path, rows = s.read_table(session, table, mode="ForEditing")
+    check(rows == [], f"Joints in a blank model: {rows}")
+    append_row(path, {"Joint": "1", "CoordSys": "GLOBAL", "CoordType": "Cartesian", "XorR": "1", "Y": "2", "Z": "3", "SpecialJt": "Yes"})
+    result = s.call("apply_database", sessionId=session, absDirectory=directory, tableKeys=[table])
+    check(result["errors"] == 0 and result["verifiedTableKeys"] == [table], f"Joint not verified: {result}")
+
+    directory, path, rows = s.read_table(session, table, mode="ForEditing")
+    check(len(rows) == 1, f"Joints after adding one: {rows}")
+    with open(path, encoding="utf-8-sig", newline="") as file:
+        header = file.readline()
+    with open(path, "w", encoding="utf-8", newline="") as file:
+        file.write(header)
+    result = s.call("apply_database", sessionId=session, absDirectory=directory, tableKeys=[table], deleteMissingRows=True)
+    check(result["errors"] == 0 and result["verifiedTableKeys"] == [table], f"Deleting the last joint not verified: {result}")
+    _, _, rows = s.read_table(session, table, mode="ForEditing")
+    check(rows == [], f"Joints after deleting the last one: {rows}")
+    s.close(session, saveChanges=False)
+
+
 def run_chosen_cases(s):
     """Run one case only, check the others did not run and the model's run flags came back."""
     session = s.new_template_model("cases")
@@ -711,8 +789,8 @@ def run_chosen_cases(s):
 
 
 def results_by_case_and_combination(s):
-    """Export results by case, by combination and by both. ETABS only: SAP2000 cannot export an
-    empty combination table for editing, so the test cannot define one there."""
+    """Export results by case, by combination and by both. ETABS only:
+    the combination row of this test is written for ETABS."""
     session = s.new_template_model("selection")
     selections = s.call("list_result_selections", sessionId=session)
     dead = next((c for c in selections["cases"] if c.lower() == "dead"), None)
@@ -762,6 +840,8 @@ SCENARIOS = [
     ("geometry-readback", geometry_is_checked_back, {"SAP2000", "ETABS"}),
     ("failed-point", failed_point_advice_works, {"SAP2000"}),
     ("table-edit", table_edit_round_trip, {"SAP2000", "ETABS"}),
+    ("empty-tables", empty_tables, {"SAP2000", "ETABS"}),
+    ("first-joint", first_joint_in_an_empty_table, {"SAP2000"}),
     ("kept-rows", rows_csi_keeps, {"SAP2000", "ETABS"}),
     ("ordinary-edits", ordinary_edits_verify, {"SAP2000", "ETABS"}),
     ("analysis", analysis_and_results, {"SAP2000", "ETABS"}),

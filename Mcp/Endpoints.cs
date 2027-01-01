@@ -114,7 +114,7 @@ public sealed class DatabaseTools(CsiSessions sessions, ChangeApproval approval)
     public Task<ResultSelections> ListResultSelectionsAsync(Guid sessionId, CancellationToken cancellationToken = default) =>
         sessions.InvokeAsync(sessionId, session => ResultDisplay.ListSelections(session.SapModel), cancellationToken);
 
-    [McpServerTool(Name = "read_database"), Description("Export tables to CSVs in a folder. ForEditing needs ReadWrite; new points/frames/areas -> add_geometry, not connectivity tables. Display filters: cases/combos names or * wildcard (giving one excludes the other; omitted or [] = model's selection), groups = union, envelope None = each step, ByCase/AcrossCases = min/max + governing case/step, omitted = CSI display options. Other result schemas: valueFields + locationFields ([] = global).")]
+    [McpServerTool(Name = "read_database"), Description("Export tables to CSVs in a folder. Empty table -> header-only CSV: ForEditing = fill it in; Display = see emptyReason. ForEditing needs ReadWrite, has all editable columns (Display omits some); new points/frames/areas -> add_geometry, not connectivity tables. Display filters: cases/combos names or * wildcard (giving one excludes the other; omitted or [] = model's selection), groups = union, envelope None = each step, ByCase/AcrossCases = min/max + governing case/step, omitted = CSI display options. Other result schemas: valueFields + locationFields ([] = global).")]
     public Task<TableExport[]> ReadDatabaseAsync(Guid sessionId, string absDirectory, string[] tableKeys,
         TableReadMode mode = TableReadMode.Display, string[]? cases = null, string[]? combos = null, string[]? groups = null,
         ResultEnvelope? envelope = null, string[]? valueFields = null, string[]? locationFields = null, CancellationToken cancellationToken = default)
@@ -162,6 +162,8 @@ public sealed class CatalogEndpoints(TableCatalog catalog, CsiSessions sessions)
         ```
 
         Adapt the direction flags, eccentricity, story names and coefficients to the model; the numbers are illustrative, not an engineering recommendation. The full example has not been live-verified. Verify imports by reading them back; missing pattern names are reported in skippedRows.
+
+        An empty table exports for editing as a header without rows. Add rows below it and apply as usual. Leave GUID blank in new rows: ETABS generates it, and the import still verifies.
 
         ETABS `Group Assignments` uses ObjectType=Line for frame objects, not Frame or Beam.
 

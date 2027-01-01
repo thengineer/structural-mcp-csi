@@ -15,6 +15,7 @@ internal static partial class ReadBack
         Recalculated = "recalculated by CSI from the values in this row", NewLabel = "assigned anew by CSI",
         StoredOnce = "stored once for the whole record", InternalId = "internal ID, which CSI sets as it likes", UnitError = "possibly a unit conversion error",
         Untouched = "the edit did not change this value", NotTaken = "CSI did not take the edited value",
+        NotReturned = "CSI does not return this column, so the value cannot be checked",
         OldStays = "; the old value stays", OtherStored = "; it stored another one", NothingStored = "; the cell is empty";
 
     /// <summary>Which rows changed places, for the user. Records are named by their first column; without one the whole table counts.</summary>
@@ -65,6 +66,14 @@ internal static partial class ReadBack
 
     internal static Result Compare(string tableKey, TableData before, TableData submitted, TableData actual, TableField[] fields)
     {
+        // An empty table has no fixed header: SAP2000 27 gives Joint Coordinates fewer columns once it has rows.
+        // A column missing on one side counts as blank there, so a value in it still shows up as a difference.
+        string[] returned = actual.FieldKeys;
+        if (before.RowCount == 0 || actual.RowCount == 0)
+        {
+            string[] columns = submitted.FieldKeys.Union(actual.FieldKeys).ToArray();
+            (before, submitted, actual) = (WithColumns(before, columns), WithColumns(submitted, columns), WithColumns(actual, columns));
+        }
         if (!submitted.FieldKeys.SequenceEqual(actual.FieldKeys) || !before.FieldKeys.SequenceEqual(actual.FieldKeys))
             return new([], [], [new("(all rows)", "(columns)", null, string.Join(", ", submitted.FieldKeys), string.Join(", ", actual.FieldKeys), "the table has other columns")], [], [], [], []);
         Row[] sent = Row.Of(submitted), back = Row.Of(actual), old = Row.Of(before);
@@ -115,8 +124,16 @@ internal static partial class ReadBack
                 listMoved |= other.Index < previous;
                 previous = other.Index;
             }
-        return new(rounded.ToArray(), known.ToArray(), mismatches.ToArray(), sent.Where(row => !pairs.ContainsKey(row)).Select(row => row.Name).ToArray(),
+        return new(rounded.ToArray(), known.ToArray(), mismatches.Select(m => returned.Contains(m.Field) ? m : m with { Note = NotReturned }).ToArray(), sent.Where(row => !pairs.ContainsKey(row)).Select(row => row.Name).ToArray(),
             kept.ToArray(), added.ToArray(), orderMatters ? reordered.ToArray() : []) { ListedInOtherOrder = listMoved, NotApplied = notApplied.ToArray() };
+    }
+
+    private static TableData WithColumns(TableData table, string[] columns)
+    {
+        int width = table.FieldKeys.Length;
+        int[] sources = columns.Select(key => Array.IndexOf(table.FieldKeys, key)).ToArray();
+        return new(columns, table.RowCount, Enumerable.Range(0, table.RowCount)
+            .SelectMany(row => sources.Select(i => i < 0 ? "" : table.Cells[row * width + i])).ToArray());
     }
 
     // Per table, for large ones in which nothing fits, as after a wrong unit conversion. The rest is paired in order.

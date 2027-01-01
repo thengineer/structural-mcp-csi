@@ -13,7 +13,8 @@ public sealed record AnalysisCaseStatus(string CaseName, string Status, bool? Ru
 public sealed record ResultSelections(string[] Cases, string[] Combos, string[] Groups);
 public sealed record TableInfo(string TableKey, string DisplayName);
 public sealed record TableField(string FieldKey, string DisplayName, string? Units, bool? IsImportable);
-public sealed record TableExport(string TableKey, string CsvPath, int RowCount);
+// EmptyReason: why a Display export has no rows; null when it has rows or the reason is not known.
+public sealed record TableExport(string TableKey, string CsvPath, int RowCount, string? EmptyReason = null);
 public sealed record SkippedImportRows(string TableKey, string[] MissingNames, int SubmittedRows, int ReadBackRows);
 public sealed record TableApplyResult(int ReturnCode, int FatalErrors, int Errors, int Warnings,
     int InformationMessages, string ImportLogPath, string[] VerifiedTableKeys, string[] UnverifiedTableKeys, SkippedImportRows[]? SkippedRows = null,

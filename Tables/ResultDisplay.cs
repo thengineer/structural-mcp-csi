@@ -122,6 +122,51 @@ internal static class ResultDisplay
             ". Run with run_analysis first.");
     }
 
+    /// <summary>
+    /// Why a Display export has no rows, or null when that is not known. CSI flags result tables as
+    /// empty until an analysis finishes. Afterwards it no longer does, even if none of the cases
+    /// selected for display has results, and then exports nothing.
+    /// </summary>
+    internal static string? EmptyReason(CsiSession session, TableField[] fields, bool flaggedEmpty, ResultOptions? options)
+    {
+        AnalysisCaseStatus[] statuses;
+        try { statuses = session.ReadCaseStatus(); }
+        catch (Exception) { return null; }
+        // A case that did not finish keeps the results of its completed steps.
+        var available = statuses.Where(s => s.Status is "Finished" or "Not finished").Select(s => s.CaseName).ToArray();
+        var idle = statuses.Where(s => s.Status is "Not run" or "Could not start").Select(s => s.CaseName).ToArray();
+        if (!fields.Any(f => f.FieldKey == "OutputCase"))
+            return !flaggedEmpty ? null : "The model has no data of this kind." +
+                (available.Length == 0 ? " Some tables fill only after an analysis, and no load case has results yet." : "");
+        if (available.Length == 0) return "Not analyzed: no load case has results. Run run_analysis first.";
+        if (flaggedEmpty)
+            return "Analyzed, but there are no results of this kind. What they need may not be defined in the model" +
+                (idle.Length > 0 ? $", or they may need a case that was not run: {Listed(idle)}." : ".");
+        if (options?.Cases != null || options?.Combos != null) return null;
+        try
+        {
+            var db = session.SapModel.DatabaseTables;
+            // A combination can have results without any of its cases being selected.
+            if (Selected(db.GetLoadCombinationsSelectedForDisplay).Length > 0) return null;
+            return Selected(db.GetLoadCasesSelectedForDisplay).Intersect(available).Any() ? null :
+                $"No case with results is selected for display. Pass cases to choose: {Listed(available)}.";
+        }
+        catch (Exception) { return null; }
+    }
+
+    private static string Listed(string[] names) =>
+        string.Join(", ", names.Take(20).Select(n => $"'{n}'")) + (names.Length > 20 ? $" and {names.Length - 20} more" : "");
+
+    private static string[] Selected(GetSelection get)
+    {
+        int count = 0;
+        string[] names = [];
+        int code = get(ref count, ref names);
+        // ETABS 23 returns 1 when nothing is selected, sometimes with blank names.
+        if (code != 1) Check(code, "Read display selection");
+        return (names ?? []).Where(n => !string.IsNullOrWhiteSpace(n)).ToArray();
+    }
+
     private static void Validate(string[] requested, string[] available, string kind)
     {
         foreach (string name in requested)
