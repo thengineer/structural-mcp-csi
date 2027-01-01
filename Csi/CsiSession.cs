@@ -10,6 +10,8 @@ public enum ModelIntegrity { Ready, Modified, NeedsApproval, Uncertain }
 public sealed record SessionInfo(Guid SessionId, string ModelPath, string InstallationId, string Product, OpenMode Mode,
     int? ProcessId, ModelIntegrity Integrity = ModelIntegrity.Ready, string? IntegrityDetail = null, bool IsStale = false);
 public sealed record ModelUnits(string Force, string Length, string Temperature);
+/// <summary>What opening or creating a model returns: the session, and the units its values are in from now on.</summary>
+public sealed record OpenedModel(Guid SessionId, ModelUnits Units);
 public sealed record ModelInfo(Guid SessionId, string ModelPath, string InstallationId, string Product, string ProductVersion,
     OpenMode Mode, ModelUnits Units, bool IsLocked, AnalysisCaseStatus[] Cases, string[]? StoryNames,
     ModelIntegrity Integrity = ModelIntegrity.Ready, string? IntegrityDetail = null);

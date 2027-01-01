@@ -184,8 +184,13 @@ class Scenario:
     def model(self, stem):
         return str(self.folder / f"{stem}{self.profile['extension']}")
 
-    def opened(self, session_id):
+    def opened(self, result, units=None):
+        """Takes the result of a tool that opens or creates a model: the session ID and the units in effect."""
+        check(isinstance(result, dict) and set(result) == {"sessionId", "units"}, f"Expected a session ID with units, got {result!r}")
+        session_id, now = result["sessionId"], result["units"]
         check(isinstance(session_id, str) and len(session_id) == 36, f"Expected a session ID, got {session_id!r}")
+        check(set(now) == {"force", "length", "temperature"} and all(now.values()), f"Units incomplete: {now}")
+        check(units is None or (now["force"], now["length"], now["temperature"]) == units, f"Expected {units}, got {now}")
         self.sessions.add(session_id)
         return session_id
 
@@ -239,7 +244,7 @@ def same_release(saved, installed):
 def lifecycle(s):
     """Create, set units, save, read the header, switch models in one instance, reopen."""
     first, second = s.model("first"), s.model("second")
-    session = s.opened(s.call("new_blank_model", installationId=s.id, absModelPath=first, units="kN_m_C"))
+    session = s.opened(s.call("new_blank_model", installationId=s.id, absModelPath=first, units="kN_m_C"), units=("kN", "m", "C"))
     info = s.call("model_info", sessionId=session)
     check(info["product"] == s.product and info["installationId"] == s.id, f"Wrong product: {info}")
     check(info["mode"] == "ReadWrite" and not info["isLocked"], f"New model not editable: {info}")
@@ -254,16 +259,21 @@ def lifecycle(s):
     check(same_release(header["savedWithVersion"], s.installation["productVersion"]),
           f"Saved with {header['savedWithVersion']}, expected {s.installation['productVersion']}")
 
-    session = s.opened(s.call("new_blank_model", installationId=s.id, absModelPath=second))
+    # Without units a new model is in N, m, C.
+    session = s.opened(s.call("new_blank_model", installationId=s.id, absModelPath=second), units=("N", "m", "C"))
     switched = s.call("switch_model", sessionId=session, absModelPath=first, mode="ReadOnly", saveChanges=True)
-    check(switched == session, "switch_model did not keep the session ID")
+    check(s.opened(switched) == session, "switch_model did not keep the session ID")
     info = s.call("model_info", sessionId=session)
     check(os.path.samefile(info["modelPath"], first) and info["mode"] == "ReadOnly", f"Switch went wrong: {info}")
+    check(switched["units"] == info["units"], f"switch_model named {switched['units']}, model_info {info['units']}")
     s.close(session)
 
-    session = s.opened(s.call("open_model", absModelPath=second, mode="ReadWrite"))
+    opened = s.call("open_model", absModelPath=second, mode="ReadWrite")
+    session = s.opened(opened)
     info = s.call("model_info", sessionId=session)
     check(info["installationId"] == s.id, f"open_model chose {info['installationId']}, expected {s.id}")
+    check(opened["units"] == info["units"], f"open_model named {opened['units']}, model_info {info['units']}")
+    print(f"      units: after switch_model to a model saved in kip, ft, F: {switched['units']}; after open_model of one created in N, m, C: {opened['units']}")
     s.close(session, saveChanges=False)
 
 

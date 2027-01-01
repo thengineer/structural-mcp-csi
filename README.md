@@ -56,10 +56,10 @@ Example prompts:
 
 - `list_installations`: Installed CSI products: installation IDs, releases, executable versions.
 - `get_model_version`: Product + exact saved-with release from native model file header.
-- `new_blank_model`: Blank model -> ReadWrite sessionId.
-- `new_model_from_template`: New model -> ReadWrite sessionId.
-- `open_model`: Open .sdb/.edb/.fdb -> sessionId.
-- `switch_model`: Open another model in same CSI instance, same sessionId.
+- `new_blank_model`: Blank model -> ReadWrite sessionId + units.
+- `new_model_from_template`: New model -> ReadWrite sessionId + units.
+- `open_model`: Open .sdb/.edb/.fdb -> sessionId + units.
+- `switch_model`: Open another model in same CSI instance -> same sessionId + units.
 - `model_info`: Active model: product version, mode, integrity, present units, lock, case statuses; ETABS story names.
 - `set_present_units`: Set API present units (not GUI display); pick for precision before table export/edit.
 - `unlock_model`: Unlock ReadWrite model for editing; discards analysis results.

@@ -40,6 +40,32 @@ public sealed class LaunchTests : IDisposable
         return app;
     }
 
+    private delegate int ReadUnits(ref eForce force, ref eLength length, ref eTemperature temperature);
+
+    [Fact]
+    public void ALaunchReturnsTheSessionAndTheUnitsItsValuesAreIn()
+    {
+        string path = Path.Combine(_folder.FullName, "a.sdb");
+        var model = new Mock<cSapModel>();
+        model.Setup(m => m.GetModelFilename(true)).Returns(path);
+        model.Setup(m => m.GetPresentUnits_2(ref It.Ref<eForce>.IsAny, ref It.Ref<eLength>.IsAny, ref It.Ref<eTemperature>.IsAny))
+            .Returns((ReadUnits)((ref eForce f, ref eLength l, ref eTemperature t) =>
+            {
+                (f, l, t) = (eForce.kN, eLength.m, eTemperature.C);
+                return 0;
+            }));
+        var app = Application();
+        app.SetupGet(a => a.SapModel).Returns(model.Object);
+        using var sessions = new CsiSessions();
+        using var launch = new LaunchTrace("test", new LocalLog(LogPath));
+
+        var opened = sessions.LaunchCore(Installed(), path, OpenMode.ReadOnly, (_, _) => { }, false, launch, _ => app.Object);
+
+        Assert.Equal(new ModelUnits("kN", "m", "C"), opened.Units);
+        Assert.NotEqual(Guid.Empty, opened.SessionId);
+        Assert.Contains("kN m C", File.ReadAllText(LogPath));
+    }
+
     [Fact]
     public void MissingExecutableNamesThePathAndStartsNothing()
     {

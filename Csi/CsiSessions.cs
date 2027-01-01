@@ -10,10 +10,10 @@ public sealed class CsiSessions : IDisposable
     private readonly StaDispatcher _sta = new();
     private readonly Dictionary<Guid, CsiSession> _sessions = [];
 
-    public Task<Guid> OpenAsync(string? installationId, string modelPath, OpenMode mode, bool visible) =>
+    public Task<OpenedModel> OpenAsync(string? installationId, string modelPath, OpenMode mode, bool visible) =>
         OpenAsync(installationId, modelPath, mode, visible, null, default);
 
-    internal async Task<Guid> OpenAsync(string? installationId, string modelPath, OpenMode mode, bool visible,
+    internal async Task<OpenedModel> OpenAsync(string? installationId, string modelPath, OpenMode mode, bool visible,
         Func<ModelOpenPlan, CancellationToken, Task<string>>? confirmUpgrade, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -86,7 +86,7 @@ public sealed class CsiSessions : IDisposable
         }, cancellationToken);
     }
 
-    public Task<Guid> CreateAsync(string installationId, string modelPath, ModelTemplate template, eUnits units, bool visible,
+    public Task<OpenedModel> CreateAsync(string installationId, string modelPath, ModelTemplate template, eUnits units, bool visible,
         CancellationToken cancellationToken = default) =>
         _sta.InvokeAsync(() =>
         {
@@ -146,7 +146,7 @@ public sealed class CsiSessions : IDisposable
         launch.Step("start", "start_failed", $"Start {installation.Id}", () =>
             CsiSession.Check(application.ApplicationStart(units, visible, ""), $"Start {installation.Id}"));
 
-    private Guid Launch(Installation installation, string path, OpenMode mode, bool visible, Action<cOAPI, LaunchTrace> loadModel, bool justSaved = false) =>
+    private OpenedModel Launch(Installation installation, string path, OpenMode mode, bool visible, Action<cOAPI, LaunchTrace> loadModel, bool justSaved = false) =>
         InstanceLimit.Launch(installation, () =>
         {
             using var launch = new LaunchTrace($"{ToolCall.Current?.Tool} {installation.Id} {installation.ExecutableVersion} '{path}' " +
@@ -158,7 +158,7 @@ public sealed class CsiSessions : IDisposable
             });
         });
 
-    internal Guid LaunchCore(Installation installation, string path, OpenMode mode, Action<cOAPI, LaunchTrace> loadModel, bool justSaved,
+    internal OpenedModel LaunchCore(Installation installation, string path, OpenMode mode, Action<cOAPI, LaunchTrace> loadModel, bool justSaved,
         LaunchTrace launch, Func<string, cOAPI?> create)
     {
         // Use our own API handle. The globally active object can belong to another engineer.
@@ -179,9 +179,11 @@ public sealed class CsiSessions : IDisposable
             if (launched.Length == 0) launched = ProductPids(installation.Product).Except(priorPids).ToArray();
             var session = new CsiSession(application, installation, path, mode, launched.Length == 1 ? launched[0] : 0);
             launch.Step("check_path", "model_path_mismatch", "Check the open model's path", () => session.CheckModelPath(allowEtabsTextBackup: justSaved));
-            launch.Note($"ready, session {session.Id}");
+            // Read before the session is handed out: a model whose units cannot be read is of no use to a client.
+            var units = session.GetPresentUnits();
+            launch.Note($"ready, session {session.Id}, {units.Force} {units.Length} {units.Temperature}");
             _sessions.Add(session.Id, session);
-            return session.Id;
+            return new(session.Id, units);
         }
         catch (Exception failure)
         {
@@ -260,7 +262,7 @@ public sealed class CsiSessions : IDisposable
         return session;
     }
 
-    internal Task<Guid> SwitchAsync(Guid sessionId, string modelPath, OpenMode mode, bool saveChanges, CancellationToken cancellationToken) =>
+    internal Task<OpenedModel> SwitchAsync(Guid sessionId, string modelPath, OpenMode mode, bool saveChanges, CancellationToken cancellationToken) =>
         _sta.InvokeAsync(() =>
         {
             var session = GetLive(sessionId);
@@ -274,7 +276,7 @@ public sealed class CsiSessions : IDisposable
             try { session.SwitchModel(path, mode, saveChanges, plan); }
             finally { RecordState(session); }
             RecordClosed(before, saveChanges);
-            return sessionId;
+            return new OpenedModel(sessionId, session.GetPresentUnits());
         }, cancellationToken);
 
     // The registry identifies the model this server opened without attaching to an active desktop window.
