@@ -715,11 +715,18 @@ def ordinary_edits_verify(s):
 def approval_by_the_user(s):
     """A value the program did not accept waits for the user: tables stay open, and only the user approves or closes the model."""
     etabs = s.product == "ETABS"
-    table, field, value = ("Program Control", "StlFrmCode", "Eurocode 3-2005") if etabs else ("Material Properties 03b - Concrete Data", "eFc", "5.5")
+    # SAP2000 stores "true" in a Yes/No field as No. Its eFc defect is no use here: it takes the value in a model just opened.
+    table, field, value = ("Program Control", "StlFrmCode", "Eurocode 3-2005") if etabs else ("Groups 1 - Definitions", "Selection", "true")
     model = s.model("approval")
 
+    def set_value(rows):
+        if etabs:
+            rows[0].update({field: value})
+            return rows
+        return rows + [{"GroupName": "IT_G", field: value}]
+
     def changed_by_the_program(session):
-        result = edit_table(s, session, table, lambda rows: rows[0].update({field: value}))
+        result = edit_table(s, session, table, set_value)
         cells = [c for t in result.get("mismatches") or [] for c in t["cells"]]
         check([c["field"] for c in cells] == [field] and result["approval"]["message"].startswith(WAITS), f"Not flagged: {result}")
         waiting(s, session)
