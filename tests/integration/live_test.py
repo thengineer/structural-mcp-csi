@@ -190,12 +190,12 @@ class Scenario:
             self.steps.append(f"close_model warning: {result['warning']}")
 
     def new_template_model(self, stem, template="template"):
-        return self.opened(self.call("new_model_from_template", installationId=self.id, modelPath=self.model(stem),
+        return self.opened(self.call("new_model_from_template", installationId=self.id, absModelPath=self.model(stem),
                                      template=self.profile.get(template) or self.profile["template"], units="kN_m_C"))
 
     def read_table(self, session_id, table_key, **arguments):
         directory = tempfile.mkdtemp(dir=self.folder, prefix="export-")
-        exports = self.call("read_database", sessionId=session_id, directory=directory, tableKeys=[table_key], **arguments)
+        exports = self.call("read_database", sessionId=session_id, absDirectory=directory, tableKeys=[table_key], **arguments)
         check(len(exports) == 1 and exports[0]["tableKey"] == table_key, f"Unexpected export {exports!r}")
         return directory, exports[0]["csvPath"], read_csv(exports[0]["csvPath"])
 
@@ -232,7 +232,7 @@ def same_release(saved, installed):
 def lifecycle(s):
     """Create, set units, save, read the header, switch models in one instance, reopen."""
     first, second = s.model("first"), s.model("second")
-    session = s.opened(s.call("new_blank_model", installationId=s.id, modelPath=first, units="kN_m_C"))
+    session = s.opened(s.call("new_blank_model", installationId=s.id, absModelPath=first, units="kN_m_C"))
     info = s.call("model_info", sessionId=session)
     check(info["product"] == s.product and info["installationId"] == s.id, f"Wrong product: {info}")
     check(info["mode"] == "ReadWrite" and not info["isLocked"], f"New model not editable: {info}")
@@ -242,19 +242,19 @@ def lifecycle(s):
     s.close(session)
     check(os.path.exists(first), "Closing a ReadWrite session did not leave a saved model")
 
-    header = s.call("get_model_version", modelPath=first)
+    header = s.call("get_model_version", absModelPath=first)
     check(header["product"] == s.product, f"Header product {header}")
     check(same_release(header["savedWithVersion"], s.installation["productVersion"]),
           f"Saved with {header['savedWithVersion']}, expected {s.installation['productVersion']}")
 
-    session = s.opened(s.call("new_blank_model", installationId=s.id, modelPath=second))
-    switched = s.call("switch_model", sessionId=session, modelPath=first, mode="ReadOnly", saveChanges=True)
+    session = s.opened(s.call("new_blank_model", installationId=s.id, absModelPath=second))
+    switched = s.call("switch_model", sessionId=session, absModelPath=first, mode="ReadOnly", saveChanges=True)
     check(switched == session, "switch_model did not keep the session ID")
     info = s.call("model_info", sessionId=session)
     check(os.path.samefile(info["modelPath"], first) and info["mode"] == "ReadOnly", f"Switch went wrong: {info}")
     s.close(session)
 
-    session = s.opened(s.call("open_model", modelPath=second, mode="ReadWrite"))
+    session = s.opened(s.call("open_model", absModelPath=second, mode="ReadWrite"))
     info = s.call("model_info", sessionId=session)
     check(info["installationId"] == s.id, f"open_model chose {info['installationId']}, expected {s.id}")
     s.close(session, saveChanges=False)
@@ -271,7 +271,7 @@ def geometry_is_visible_to_tables(s):
     tsv = s.folder / "beam.tsv"
     tsv.write_text(f"[units]\nm\n[nodes]\n{x1}\t{y1}\t{z1}\t_\t_\n{x2}\t{y2}\t{z2}\t_\t_\n"
                    f"[frames]\n1\t2\tIT-BEAM\t{section}\n", encoding="utf-8")
-    resolved = s.call("add_geometry", sessionId=session, path=str(tsv))
+    resolved = s.call("add_geometry", sessionId=session, absTsvPath=str(tsv))
     check(os.path.exists(resolved), f"No resolved geometry file at {resolved}")
     _, _, frames = s.read_table(session, s.profile["frame_table"])
     check(any("IT-BEAM" in row.values() for row in frames), f"IT-BEAM missing from {s.profile['frame_table']}")
@@ -280,7 +280,7 @@ def geometry_is_visible_to_tables(s):
         twin = s.folder / "twin.tsv"
         twin.write_text(tsv.read_text(encoding="utf-8").replace("IT-BEAM", "IT-TWIN"), encoding="utf-8")
         try:
-            s.call("add_geometry", sessionId=session, path=str(twin))
+            s.call("add_geometry", sessionId=session, absTsvPath=str(twin))
             raise CheckFailed("A duplicate of IT-BEAM was added")
         except ToolError as error:
             check("'IT-BEAM' already has its ends" in str(error), f"Unclear refusal: {error}")
@@ -308,9 +308,9 @@ def errors_say_what_to_do(s):
     section = next(row[section_column] for row in assignments if row[section_column])
     tsv = s.folder / "wrong-section.tsv"
     tsv.write_text(f"[units]\nm\n[nodes]\n0\t0\t9\t_\t_\n6\t0\t9\t_\t_\n[frames]\n1\t2\t_\t{section}x\n", encoding="utf-8")
-    text = refused(s, "add_geometry", sessionId=session, path=str(tsv))
+    text = refused(s, "add_geometry", sessionId=session, absTsvPath=str(tsv))
     check("unknown_section: " in text and "Frame row 1" in text and f"'{section}'" in text, f"No section hint: {text}")
-    text = refused(s, "read_database", sessionId=session, directory=str(s.folder), tableKeys=[s.profile["frame_table"] + "s"])
+    text = refused(s, "read_database", sessionId=session, absDirectory=str(s.folder), tableKeys=[s.profile["frame_table"] + "s"])
     check("unknown_table: " in text and f"'{s.profile['frame_table']}'" in text, f"No table hint: {text}")
     if s.product == "SAP2000":
         # ETABS exports an empty table as a header; SAP2000 27 fails or writes another table instead.
@@ -349,7 +349,7 @@ def geometry_is_checked_back(s):
         return str(path)
 
     # A beam toward smaller x and a column from top to bottom: accepted, releases stay at their points.
-    first, *notes = s.call("add_geometry", sessionId=session, path=tsv(
+    first, *notes = s.call("add_geometry", sessionId=session, absTsvPath=tsv(
         "swapped", [(5, 1, z, "HI-X"), (2, 1, z, "LO-X"), (1, 5, z, "TOP"), (1, 5, 0, "BASE")],
         [("1", "2", "IT-BACK", steel, "000011", "000001"), ("3", "4", "IT-DOWN", steel, "000001", "000011")])).splitlines()
     for i, j, name, _, at_i, at_j in rows_in(first, "frames"):
@@ -360,7 +360,7 @@ def geometry_is_checked_back(s):
     check(bool(swapped) == bool(s.profile.get("swaps_frame_ends")), f"Unexpected notes: {notes}")
 
     # Shapes both programs would silently drop are found in the file.
-    text = refused(s, "add_geometry", sessionId=session, path=tsv(
+    text = refused(s, "add_geometry", sessionId=session, absTsvPath=tsv(
         "shapes", [(3, 3, z), (3, 3, z), (1, 7, z), (3, 7, z), (5, 7, z), (3, 9, z), (1, 9, z)],
         [("1", "2", "_", steel)], [("_", slab, "3", "4", "5"), ("_", slab, "3", "6", "4", "7")]))
     check("3 problems in the geometry file. Nothing was added." in text, f"Shapes not found: {text}")
@@ -373,7 +373,7 @@ def geometry_is_checked_back(s):
              (1, 7, z), (3, 7, z), (3, 9, z), (1, 9, z), (4, 11, z), (6, 11, z), (6, 13, z), (8, 11.005, z)]
     frames = [("1", "2", "_", steel), ("2", "3", "_", steel), ("4", "5", "IT-NULL", steel), ("6", "8", "IT-GOOD", steel)]
     areas = [("IT-SLAB", slab, "6", "7", "8", "9"), ("_", slab, "8", "7", "6", "9"), ("_", slab, "10", "11", "12"), ("_", slab, "10", "11", "13")]
-    text = refused(s, "add_geometry", sessionId=session, path=tsv("refused", nodes, frames, areas))
+    text = refused(s, "add_geometry", sessionId=session, absTsvPath=tsv("refused", nodes, frames, areas))
     for row, reason in (("Frame row 1 ", "frame 'IT-BACK' already"), ("Frame row 2 ", "frame 'IT-BACK' already"),
                         ("Area row 2 ", "area row 1 of this file"),
                         ("Frame row 3 ", "its ends are 0 m apart") if snaps else ("Area row 4 ", "almost on one line")):
@@ -384,14 +384,14 @@ def geometry_is_checked_back(s):
     check(state["integrity"] != "Uncertain", f"Session needs recovery: {state.get('integrityDetail')}")
 
     # The corrected file can use the same names, also the one CSI returned for a frame it never created.
-    fixed, *notes = s.call("add_geometry", sessionId=session, path=tsv(
+    fixed, *notes = s.call("add_geometry", sessionId=session, absTsvPath=tsv(
         "fixed", [(3.5, 3, z), (4, 3, z), (1, 7, z), (3, 7, z), (3, 9, z), (1, 9, z), (4, 3, z)],
         [("1", "2", "IT-NULL", steel), ("3", "5", "IT-GOOD", steel)], [("IT-SLAB", slab, "3", "4", "5", "6")])).splitlines()
     check([row[2] for row in rows_in(fixed, "frames")] == ["IT-NULL", "IT-GOOD"], "The names were not free again")
     check(notes == ["2 new points share their location with another point and were not merged."], f"Unexpected notes: {notes}")
 
     # A new point on top of one that a beam uses: the new beam goes to that one, which matters for supports.
-    joined, *notes = s.call("add_geometry", sessionId=session, path=tsv(
+    joined, *notes = s.call("add_geometry", sessionId=session, absTsvPath=tsv(
         "joined", [(5, 1, z, "IT-TWIN-POINT"), (5, 0.5, z, "IT-FAR")], [("1", "2", "IT-JOINED", steel, "000011", "000001")])).splitlines()
     (i, j, _, _, at_i, at_j), = rows_in(joined, "frames")
     check({i: at_i, j: at_j} == {"@HI-X": "000011", "@IT-FAR": "000001"}, f"IT-JOINED: {i} {at_i}, {j} {at_j}")
@@ -406,20 +406,20 @@ def failed_point_advice_works(s):
     tsv = s.folder / "point.tsv"
     tsv.write_text("[units]\nm\n[nodes]\n1.5\t0\t9\t_\t_\n", encoding="utf-8")
     try:
-        s.call("add_geometry", sessionId=session, path=str(tsv))
+        s.call("add_geometry", sessionId=session, absTsvPath=str(tsv))
         s.close(session, saveChanges=False)
         return  # This release does not have the defect.
     except ToolError as error:
         check("object_add_failed: " in str(error) and "visible=true" in str(error), f"Unclear failure: {error}")
     s.close(session, saveChanges=False)
-    session = s.opened(s.call("open_model", modelPath=path, installationId=s.id, mode="ReadWrite", visible=True))
-    s.call("add_geometry", sessionId=session, path=str(tsv))
+    session = s.opened(s.call("open_model", absModelPath=path, installationId=s.id, mode="ReadWrite", visible=True))
+    s.call("add_geometry", sessionId=session, absTsvPath=str(tsv))
     s.close(session, saveChanges=False)
 
 
 def table_edit_round_trip(s):
     """Export for editing, add a load pattern, apply, and read it back."""
-    session = s.opened(s.call("new_blank_model", installationId=s.id, modelPath=s.model("tables"), units="kN_m_C"))
+    session = s.opened(s.call("new_blank_model", installationId=s.id, absModelPath=s.model("tables"), units="kN_m_C"))
     table = "Load Pattern Definitions"
     directory, path, rows = s.read_table(session, table, mode="ForEditing")
     check(rows, "No load patterns exported")
@@ -435,7 +435,7 @@ def table_edit_round_trip(s):
         writer = csv.DictWriter(file, fieldnames=header)
         writer.writeheader()
         writer.writerows(rows + [added])
-    result = s.call("apply_database", sessionId=session, directory=directory, tableKeys=[table])
+    result = s.call("apply_database", sessionId=session, absDirectory=directory, tableKeys=[table])
     check(result["fatalErrors"] == 0 and result["errors"] == 0, f"Import errors: {result}")
     check(table in result["verifiedTableKeys"] and not result.get("approval"), f"Import not verified: {result}")
     _, _, after = s.read_table(session, table)
@@ -450,13 +450,13 @@ def table_edit_round_trip(s):
         writer.writeheader()
         writer.writerows(row for row in rows if row[name] != "IT_LIVE")
     try:
-        s.call("apply_database", sessionId=session, directory=directory, tableKeys=[table])
+        s.call("apply_database", sessionId=session, absDirectory=directory, tableKeys=[table])
         raise CheckFailed("A CSV without IT_LIVE was applied without deleteMissingRows")
     except ToolError as error:
         check("IT_LIVE" in str(error) and "deleteMissingRows" in str(error), f"Unclear refusal: {error}")
     _, _, kept = s.read_table(session, table)
     check(any(row[name] == "IT_LIVE" for row in kept), "IT_LIVE was deleted by a refused apply")
-    result = s.call("apply_database", sessionId=session, directory=directory, tableKeys=[table], deleteMissingRows=True)
+    result = s.call("apply_database", sessionId=session, absDirectory=directory, tableKeys=[table], deleteMissingRows=True)
     check(result["fatalErrors"] == 0 and result["errors"] == 0 and table in result["verifiedTableKeys"], f"Delete: {result}")
     _, _, after = s.read_table(session, table)
     check(not any(row[name] == "IT_LIVE" for row in after), "IT_LIVE still there after deleteMissingRows")
@@ -475,7 +475,7 @@ def rows_csi_keeps(s):
         writer = csv.DictWriter(file, fieldnames=list(rows[0]))
         writer.writeheader()
         writer.writerows(rows[:1])
-    result = s.call("apply_database", sessionId=session, directory=directory, tableKeys=[table], deleteMissingRows=True)
+    result = s.call("apply_database", sessionId=session, absDirectory=directory, tableKeys=[table], deleteMissingRows=True)
     check(result["fatalErrors"] == 0 and result["errors"] == 0 and not result["unverifiedTableKeys"], f"Apply: {result}")
     differences = result.get("tablesWithDifferences") or []
     check(len(differences) == 1 and differences[0]["tableKey"] == table, f"No differences reported: {result}")
@@ -564,7 +564,7 @@ def edit_table(s, session, table, edit, **arguments):
         writer = csv.DictWriter(file, fieldnames=header, restval="")
         writer.writeheader()
         writer.writerows(rows)
-    return s.call("apply_database", sessionId=session, directory=directory, tableKeys=[table], **arguments)
+    return s.call("apply_database", sessionId=session, absDirectory=directory, tableKeys=[table], **arguments)
 
 
 def ordinary_edits_verify(s):
@@ -720,7 +720,7 @@ def results_by_case_and_combination(s):
     table = s.profile["combo_table"]
     directory, path, _ = s.read_table(session, table, mode="ForEditing")
     append_row(path, {key: dead if value is None else value for key, value in s.profile["combo_row"].items()})
-    result = s.call("apply_database", sessionId=session, directory=directory, tableKeys=[table])
+    result = s.call("apply_database", sessionId=session, absDirectory=directory, tableKeys=[table])
     check(result["fatalErrors"] == 0 and result["errors"] == 0, f"Import errors: {result}")
     check(not result.get("approval"), f"Ordinary edit needs approval: {result}")
     selections = s.call("list_result_selections", sessionId=session)
@@ -744,7 +744,7 @@ def results_by_case_and_combination(s):
 
 def etabs_stories(s):
     """Replace the story layout and read it back."""
-    session = s.opened(s.call("new_blank_model", installationId=s.id, modelPath=s.model("stories"), units="kN_m_C"))
+    session = s.opened(s.call("new_blank_model", installationId=s.id, absModelPath=s.model("stories"), units="kN_m_C"))
     layout = s.call("set_story_definitions", sessionId=session, baseElevation=0,
                     stories=[{"name": "IT-L1", "height": 4}, {"name": "IT-L2", "height": 3}])
     levels = {level["name"]: level for level in layout["stories"]}

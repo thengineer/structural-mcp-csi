@@ -29,6 +29,13 @@ public class GeometryRecoveryTests : IDisposable
         return new(app.Object, new(id, "", product, ".sdb"), path, OpenMode.ReadWrite, 0);
     }
 
+    [Fact]
+    public void GeometryIsReadOnlyFromAnAbsolutePath()
+    {
+        var error = Assert.Throws<McpException>(() => GeometryImport.Add(_session, "points.tsv"));
+        Assert.StartsWith("invalid_path: 'points.tsv' is not an absolute path.", error.Message);
+    }
+
     private void Write(string rows) => File.WriteAllText(_input, "[units]\nm\n" + rows);
     private string[] Add() => GeometryImport.Add(_session, _input).Split('\n');
     private string Refused() => Assert.Throws<McpException>(() => GeometryImport.Add(_session, _input)).Message;

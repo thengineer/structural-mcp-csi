@@ -83,7 +83,7 @@ public sealed class ReportProblemTool
             "Yes: call again with the same text and userApproved=true. Changes: call again with the new text and userApproved=false. No: do not ask again about this problem; carry on with the task.",
         UserSaidNo = "Nothing was sent: the user decided against it. Do not ask again about this problem; carry on with the task.";
 
-    [McpServerTool(Name = "report_problem", ReadOnly = false, Destructive = false),
+    [McpServerTool(Name = "report_problem", Destructive = false),
      Description("Report a problem to maintainers. MANDATORY when stuck: same step failed twice, you need a workaround, a capability is missing, or you are about to give up. Do not end the task without it. Works with telemetry off. Be brief: facts, no fluff. Call with userApproved=false: the user is asked in a form, or you get the question to show word for word.")]
     public static async Task<ReportReceipt> ReportProblemAsync(
         [Description("AI client and model, e.g. 'Claude Code, Opus'. Never a person or company.")] string client,

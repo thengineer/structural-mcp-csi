@@ -16,6 +16,7 @@ internal static class CsiTableExchange
         cancellationToken.ThrowIfCancellationRequested();
         options = options?.Normalized();
         if (!Enum.IsDefined(mode)) throw new McpException("invalid_input: Unknown table read mode.");
+        directory = ToolPath.Absolute(directory, "folder for the CSV files");
         bool editing = mode == TableReadMode.ForEditing;
         if (editing) session.RequireEditAccess(correcting: tableKeys);
         if (editing && options?.Active == true) throw new McpException("invalid_input: Result filters apply to Display exports only.");
@@ -30,7 +31,7 @@ internal static class CsiTableExchange
     private static TableExport[] ExportFiles(CsiSession session, string directory, string[] tableKeys, bool editing, ResultOptions? options,
         HashSet<string> empty, CancellationToken cancellationToken)
     {
-        string folder = Directory.CreateDirectory(Path.GetFullPath(directory)).FullName;
+        string folder = Directory.CreateDirectory(directory).FullName;
         var exports = new List<TableExport>();
         foreach (string key in tableKeys)
         {
@@ -91,7 +92,7 @@ internal static class CsiTableExchange
         var earlier = session.Open?.Tables ?? [];
         cancellationToken.ThrowIfCancellationRequested();
         ValidateSelection(session, tableKeys, true);
-        string folder = Path.GetFullPath(directory);
+        string folder = ToolPath.Absolute(directory, "folder with the CSV files");
         var units = session.GetPresentUnits();
         var pending = new List<PendingTable>();
         // Finish validation of the entire batch before placing a single row in CSI's edit buffer.

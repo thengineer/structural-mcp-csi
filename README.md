@@ -32,10 +32,10 @@ AI won't do the structural engineering for you, but it can:
 - **Geometry:** add points, frames and areas in bulk; define ETABS stories.
 - **Database tables:** read and edit any table the program exposes. That covers most of a model: materials, sections, load patterns and cases, combinations, assignments, stiffness modifiers, response spectrum functions, design preferences and more.
 - **Analysis:** run the analysis and get each case's status, plus solver warnings and errors.
-- **Design:** run steel, concrete, composite, aluminum, cold-formed and concrete slab designs, and set design procedures and steel overwrites.
+- **Design:** run steel, concrete, composite, aluminum, cold-formed and concrete slab designs, and set design procedures.
 - **Results:** export any results table, such as reactions, displacements, drifts, forces or modal data, for selected cases, combinations and groups.
 
-**Design codes:** analysis and design use the codes and preferences set in your model, so every code ETABS or SAP2000 supports works. The steel overwrite helper currently covers AISC 360-22; other codes' overwrites can be edited through the database tables.
+**Design codes:** analysis and design use the codes and preferences set in your model, so every code ETABS or SAP2000 supports works. Design overwrites are edited through the database tables, which exist for every code.
 
 Example prompts:
 - *"Open `tower-v034.edb` read-only and list the modal periods and mass participation."*
@@ -56,16 +56,16 @@ Example prompts:
 
 - `list_installations`: Installed CSI products: installation IDs, releases, executable versions.
 - `get_model_version`: Product + exact saved-with release from native model file header.
-- `new_blank_model`: Blank model at new absolute path -> ReadWrite sessionId.
-- `new_model_from_template`: New model at new absolute path -> ReadWrite sessionId.
+- `new_blank_model`: Blank model -> ReadWrite sessionId.
+- `new_model_from_template`: New model -> ReadWrite sessionId.
 - `open_model`: Open .sdb/.edb/.fdb -> sessionId.
-- `switch_model`: Open same-version native model in owned CSI instance, same sessionId.
+- `switch_model`: Open another model in same CSI instance, same sessionId.
 - `model_info`: Active model: product version, mode, integrity, present units, lock, case statuses; ETABS story names.
 - `set_present_units`: Set API present units (not GUI display); pick for precision before table export/edit.
 - `unlock_model`: Unlock ReadWrite model for editing; discards analysis results.
 - `list_sessions`: Owned sessions: IDs, paths, product, mode, integrity.
 - `close_model`: Close owned session.
-- `take_screenshot`: Capture session's CSI window to PNG path.
+- `take_screenshot`: Capture session's CSI window to PNG.
 - `show_model_for_recovery`: Show owned CSI window for manual inspection/recovery.
 
 **Geometry**
@@ -77,8 +77,8 @@ Example prompts:
 
 - `search_table_names`: Find table keys + display names in installation's catalog.
 - `get_table_fields`: Fields of one exact table key.
-- `read_database`: Export tables to CSVs in directory.
-- `apply_database`: Apply edited CSVs from this session's ForEditing export (same directory + tableKeys).
+- `read_database`: Export tables to CSVs in a folder.
+- `apply_database`: Apply edited CSVs from this session's ForEditing export (same folder + tableKeys).
 - `approve_changes`: Ask the user to keep open differences after apply_database, or to save a model in unknown state (then close_model saveChanges=true).
 - `list_result_selections`: Case, combo and group names for read_database.
 
@@ -91,7 +91,6 @@ Example prompts:
 
 - `run_design`: Run design in ReadWrite -> status per procedure.
 - `set_frame_design_procedure`: ETABS: set design procedure (e.g. SteelFrame vs CompositeBeam) on frames by unique name, verified.
-- `set_steel_design_overwrites`: AISC 360-22 steel overwrites on frames, verified.
 
 **Problems**
 

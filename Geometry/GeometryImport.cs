@@ -83,7 +83,7 @@ internal sealed class GeometryImport
         session.RequireEditAccess();
         cancellationToken.ThrowIfCancellationRequested();
         if (session.SapModel.GetModelIsLocked()) throw new McpException("model_locked: Geometry requires an unlocked model.");
-        string source = Path.GetFullPath(path);
+        string source = ToolPath.Absolute(path, "TSV file");
         var import = new GeometryImport(session, source);
         import.CheckFile();
         return import.Run(source, cancellationToken);
