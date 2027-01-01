@@ -97,7 +97,7 @@ public sealed class ModelTools(CsiSessions sessions)
     public Task<string> TakeScreenshotAsync(Guid sessionId, string pngPath, CancellationToken cancellationToken = default) =>
         sessions.InvokeAsync(sessionId, session => session.TakeScreenshot(pngPath, cancellationToken), cancellationToken);
 
-    [McpServerTool(Name = "close_model", ReadOnly = false, Destructive = true), Description("Close owned session. Default: ReadWrite saves, read-only modes don't. Integrity Uncertain: inspect, then explicit saveChanges true (accept state, ReadWrite only) or false (discard unsaved; prior solver saves stay). Waits up to 15 s for the program to end; programExited false + warning = process still running: tell user, do not end it.")]
+    [McpServerTool(Name = "close_model", ReadOnly = false, Destructive = true), Description("Close owned session. Default: ReadWrite saves, read-only modes don't. Integrity NeedsApproval/Uncertain: saving needs approve_changes first; false discards all unsaved (prior solver saves stay), ask user first. Waits up to 15 s for the program to end; programExited false + warning = process still running: tell user, do not end it.")]
     public Task<CloseResult> CloseModelAsync(Guid sessionId, bool? saveChanges = null, CancellationToken cancellationToken = default) => sessions.CloseAsync(sessionId, saveChanges, cancellationToken);
 
     [McpServerTool(Name = "show_model_for_recovery", ReadOnly = false, Destructive = false), Description("Show owned CSI window for manual inspection/recovery. No save; integrity unchanged.")]
@@ -105,7 +105,7 @@ public sealed class ModelTools(CsiSessions sessions)
 }
 
 [McpServerToolType]
-public sealed class DatabaseTools(CsiSessions sessions)
+public sealed class DatabaseTools(CsiSessions sessions, ChangeApproval approval)
 {
     [McpServerTool(Name = "list_result_selections", ReadOnly = true, Destructive = false), Description("Case, combo and group names for read_database.")]
     public Task<ResultSelections> ListResultSelectionsAsync(Guid sessionId, CancellationToken cancellationToken = default) =>
@@ -121,11 +121,20 @@ public sealed class DatabaseTools(CsiSessions sessions)
             new(cases, combos, groups, envelope, valueFields, locationFields), cancellationToken), cancellationToken);
     }
 
-    [McpServerTool(Name = "apply_database", ReadOnly = false, Destructive = true), Description("Apply edited CSVs from this session's ForEditing export (same directory + tableKeys). Each CSV replaces its whole table: keep the exported rows and add or edit. Leaving existing rows out is refused unless deleteMissingRows=true (deletes them). Check errors, warnings, unverifiedTableKeys before accepting. tablesWithDifferences: rows CSI kept (still in use, see csiWarnings) or added itself; session stays usable, CSI may re-add rows you remove. ETABS user-coefficient seismic: define patterns first, IsAuto=No (Yes may silently skip rows); csi://knowledge/table-import-notes.")]
+    [McpServerTool(Name = "apply_database", ReadOnly = false, Destructive = true), Description("Apply edited CSVs from this session's ForEditing export (same directory + tableKeys). Each CSV replaces its whole table: keep the exported rows and add or edit. Leaving existing rows out is refused unless deleteMissingRows=true (deletes them). Check errors + warnings. Server compares every value after import, also unedited ones. mismatches = major: model on hold, follow approval.message. editsNotApplied = CSI kept the old value: tell the user. knownChanges, tablesWithDifferences (rows CSI kept/added, see csiWarnings) = minor: tell the user with both values, judge if they matter; session stays usable. unverifiedTableKeys without mismatches/editsNotApplied = unknown state. ETABS user-coefficient seismic: define patterns first, IsAuto=No (Yes may silently skip rows); csi://knowledge/table-import-notes.")]
     public Task<TableApplyResult> ApplyDatabaseAsync(Guid sessionId, string directory, string[] tableKeys, bool deleteMissingRows = false, CancellationToken cancellationToken = default)
     {
         Requests(tableKeys);
         return sessions.InvokeAsync(sessionId, session => CsiTableExchange.ApplyDatabase(session, directory, tableKeys, cancellationToken, deleteMissingRows), cancellationToken);
+    }
+
+    [McpServerTool(Name = "approve_changes", ReadOnly = false, Destructive = true), Description("Ask the user to keep open differences after apply_database, or to save a model in unknown state (then close_model saveChanges=true). Server shows a form if client can. userApproved: true only after user agreed in chat to the question this server returned.")]
+    public async Task<ApprovalResult> ApproveChangesAsync(Guid sessionId, McpServer server, bool userApproved = false, CancellationToken cancellationToken = default)
+    {
+        if (await sessions.ToApproveAsync(sessionId, cancellationToken) is not { } open) return new("nothing_open", "Nothing is waiting for approval in this session.");
+        var (outcome, result) = await approval.AskAsync(server, sessions, sessionId, open, userApproved, cancellationToken);
+        if (ToolCall.Current is { } call) call.Facts = new(outcome);
+        return result;
     }
 
     // For telemetry, which sends only names it finds in CSI's own catalog.
@@ -152,6 +161,10 @@ public sealed class CatalogEndpoints(TableCatalog catalog, CsiSessions sessions)
         Adapt the direction flags, eccentricity, story names and coefficients to the model; the numbers are illustrative, not an engineering recommendation. The full example has not been live-verified. Verify imports by reading them back; missing pattern names are reported in skippedRows.
 
         ETABS `Group Assignments` uses ObjectType=Line for frame objects, not Frame or Beam.
+
+        ## GUID columns
+
+        A GUID is the program's internal ID of a row, in ETABS and in SAP2000. It says nothing about the model. Leave the column as exported, leave it empty in new rows, and never write or change one: the program fills it in and may replace it. The server uses GUIDs to match rows and does not report differences in them; the import log lists them.
         """;
     [McpServerTool(Name = "list_installations", ReadOnly = true, Destructive = false), Description("Installed CSI products: installation IDs, releases, executable versions.")]
     public static InstallationInfo[] ListInstallations() => Installation.List();

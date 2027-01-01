@@ -437,7 +437,7 @@ def table_edit_round_trip(s):
         writer.writerows(rows + [added])
     result = s.call("apply_database", sessionId=session, directory=directory, tableKeys=[table])
     check(result["fatalErrors"] == 0 and result["errors"] == 0, f"Import errors: {result}")
-    check(table in result["verifiedTableKeys"], f"Import not verified: {result}")
+    check(table in result["verifiedTableKeys"] and not result.get("approval"), f"Import not verified: {result}")
     _, _, after = s.read_table(session, table)
     check(any(row[name] == "IT_LIVE" for row in after), "IT_LIVE missing after import")
 
@@ -488,9 +488,45 @@ def rows_csi_keeps(s):
     check(all(any(label in text for text in warnings) for label in kept), f"No warning names {kept}: {warnings}")
     _, _, after = s.read_table(session, table)
     check({row[name] for row in after} == {rows[0][name]} | kept | set(differences[0]["rowsAddedByCsi"]), f"Read-back: {after}")
-    state = next(item for item in s.server.tool("list_sessions") if item["sessionId"] == session)
-    check(state["integrity"] == "Modified", f"Session is {state['integrity']}: {state.get('integrityDetail')}")
+    check(not result.get("approval") and integrity(s, session) == "Modified", f"Kept rows need no approval: {result}")
     s.close(session, saveChanges=False)
+
+
+def integrity(s, session):
+    return next(i for i in s.server.tool("list_sessions") if i["sessionId"] == session)["integrity"]
+
+
+def approve(s, session, result):
+    """Answer the question as a user would in the chat: this test client shows no forms."""
+    message = result.get("approval", {}).get("message", "")
+    # The import asks nobody. It says what is open and that approve_changes asks the user.
+    check(result.get("approval", {}).get("status") == "open" and message.startswith("The model is on hold") and "Keep these values?" not in message,
+          f"Import result: {result}")
+    # A yes before the question was shown to anyone approves nothing.
+    asked = s.call("approve_changes", sessionId=session, userApproved=True)
+    check(asked["status"] == "open" and "Keep these values?" in asked["message"] and integrity(s, session) == "NeedsApproval", f"Question: {asked}")
+    answer = s.call("approve_changes", sessionId=session, userApproved=True)
+    check(answer["status"] == "approved" and integrity(s, session) == "Modified", f"Approval: {answer}")
+
+
+def on_hold(s, session):
+    """Neither saving on close nor going on works around an open difference."""
+    check(integrity(s, session) == "NeedsApproval", "The model is not on hold")
+    for tool, arguments in (("close_model", {"saveChanges": True}), ("run_analysis", {})):
+        try:
+            s.call(tool, sessionId=session, **arguments)
+            raise CheckFailed(f"{tool} ran without approval")
+        except ToolError as error:
+            check("approval_required" in str(error), f"{tool}: {error}")
+
+
+def ignored(s, session, result, table, field):
+    """CSI kept the old value: reported, not verified, and nothing to approve."""
+    cells = [c for t in result.get("editsNotApplied") or [] if t["tableKey"] == table for c in t["cells"]]
+    check([c["field"] for c in cells] == [field] and "the old value stays" in cells[0]["note"], f"Ignored edit not reported: {result}")
+    check(table in result["unverifiedTableKeys"] and not result.get("mismatches") and not result.get("approval"), f"Ignored edit: {result}")
+    check(integrity(s, session) == "Modified", f"An ignored edit put the model on hold: {integrity(s, session)}")
+    print(f"      ignored edit: {field} {cells[0]['submitted']} -> {cells[0]['readBack']}")
 
 
 def analysis_and_results(s):
@@ -515,6 +551,118 @@ def analysis_and_results(s):
     check(refreshed["outcome"] == "Completed", f"refresh_analysis: {refreshed}")
     unlocked = s.call("unlock_model", sessionId=session)
     check(unlocked["changed"] and not unlocked["isLocked"], f"unlock_model: {unlocked}")
+    s.close(session, saveChanges=False)
+
+
+def edit_table(s, session, table, edit, **arguments):
+    """Export, change the rows with edit(rows), apply, and return the result."""
+    directory, path, rows = s.read_table(session, table, mode="ForEditing")
+    with open(path, encoding="utf-8-sig", newline="") as file:
+        header = next(csv.reader(file))
+    rows = edit(rows) or rows
+    with open(path, "w", encoding="utf-8", newline="") as file:
+        writer = csv.DictWriter(file, fieldnames=header, restval="")
+        writer.writeheader()
+        writer.writerows(rows)
+    return s.call("apply_database", sessionId=session, directory=directory, tableKeys=[table], **arguments)
+
+
+def ordinary_edits_verify(s):
+    """Edits typed the way people type them verify, although CSI stores and completes them its own way."""
+    session = s.new_template_model("edits")
+    s.call("set_present_units", sessionId=session, units="kip_in_F")
+    etabs = s.product == "ETABS"
+
+    def verified(label, table, edit, **arguments):
+        result = edit_table(s, session, table, edit, **arguments)
+        # SAP2000 may add its default materials along the way; the submitted rows still have to be right.
+        if result["unverifiedTableKeys"] or result.get("mismatches") or etabs and table not in result["verifiedTableKeys"]:
+            log = pathlib.Path(result["importLogPath"]).read_text(encoding="utf-8", errors="replace")
+            raise CheckFailed(f"{label}: {integrity(s, session)}, {result.get('mismatches')}, errors {result['errors']}: {log[-1500:]}")
+        flagged = [f"{f['field']} ({f['note']}, {f['cellCount']}): {'; '.join(f['examples'])}" for t in result.get("knownChanges") or [] for f in t["fields"]]
+        print(f"      {label}: flagged {flagged or 'nothing'}")
+        check(not result.get("approval") and integrity(s, session) == "Modified", f"{label} needs approval: {result.get('approval')}")
+        return result
+
+    materials = "Material Properties - Basic Mechanical Properties" if etabs else "Material Properties 02 - Basic Mechanical Properties"
+    verified("unedited materials", materials, lambda rows: None)
+    # Both programs list materials by name, whatever order they were submitted in.
+    result = verified("materials in reverse order", materials, lambda rows: rows[::-1])
+    check("the list came back in another order" in pathlib.Path(result["importLogPath"]).read_text(encoding="utf-8", errors="replace"), "Order not in the log")
+    # Both programs store the mass with other digits from the eighth on, and "snow" as "Snow".
+    verified("typed unit mass", materials, lambda rows: rows[0].update(UnitMass="2.2483325E-07"))
+    result = verified("lower-case load type", "Load Pattern Definitions", lambda rows: rows + [
+        {next(iter(rows[0])): "IT_SNOW", s.profile["pattern_type_field"]: "snow", "SelfWtMult": "0"}])
+    check("other capitalization" in pathlib.Path(result["importLogPath"]).read_text(encoding="utf-8", errors="replace"), "Snow not in the log")
+    verified("elastic modulus", materials, lambda rows: rows[0].update(E1="5000"))
+    result = verified("unit weight", materials, lambda rows: rows[0].update(UnitWeight="0.0001"))
+    # ETABS derives the mass from the weight; SAP2000 keeps the two apart.
+    listed = [f["field"] for t in result.get("knownChanges") or [] for f in t["fields"]]
+    check(not etabs or "UnitMass" in listed, f"New mass not listed: {result}")
+
+    groups, members = ("Group Definitions", "Group Assignments") if etabs else ("Groups 1 - Definitions", "Groups 2 - Assignments")
+    verified("groups with a name only", groups, lambda rows: rows + [{"GroupName" if "GroupName" in rows[0] else next(iter(rows[0])): g} for g in ("G1", "G2")])
+    if etabs:
+        beams = [row["UniqueName"] for row in s.read_table(session, s.profile["frame_table"], mode="ForEditing")[2]][:2]
+        verified("group members", members, lambda rows: rows + [{"GroupName": g, "ObjectType": "Line", "UniqueName": b} for g in ("G2", "G1") for b in reversed(beams)])
+        loads = "Frame Loads Assignments - Distributed"
+        verified("frame loads", loads, lambda rows: rows + [
+            {"UniqueName": b, "LoadPattern": p, "LoadType": "Force", "Dir": "Gravity", "DistType": "Relative", "RelDistA": "0", "RelDistB": "1",
+             "ForceA": "0.1", "ForceB": "0.1"} for b in reversed(beams) for p in ("Live", "Dead")])
+        verified("one frame load", loads, lambda rows: rows[0].update(ForceA="0.25"))
+        verified("concrete section", "Frame Section Property Definitions - Concrete Rectangular",
+                 lambda rows: rows + [{"Name": "C12x24", "Material": "4000Psi", "t3": "24", "t2": "12", "AMod": "0.70", "I3Mod": "0.350"}])
+        verified("load combination", "Load Combination Definitions", lambda rows: rows + [
+            {"Name": "U2", "Type": "Linear Add", "IsAuto": "No", "LoadName": "Dead", "SF": "1.20"}, {"Name": "U2", "LoadName": "Live", "SF": "1.60"},
+            {"Name": "A1", "Type": "Envelope", "IsAuto": "No", "LoadName": "U2", "SF": "1"}, {"Name": "A1", "LoadName": "Dead", "SF": "1"}])
+        # ETABS shows the damping once per function.
+        result = verified("spectrum with damping on every row", "Functions - Response Spectrum - User Defined", lambda rows: rows + [
+            {"Name": "IT-RS", "Period": f"{i}", "Value": f"{1 / (i + 1):.3f}", "DampRatio": "0.05"} for i in range(4)])
+        check(any(f["field"] == "DampRatio" and "once" in f["note"] and f["cellCount"] == 3 for t in result["knownChanges"] for f in t["fields"]), f"Damping: {result}")
+        verified("auto select list", "Frame Section Property Definitions - Auto Select List", lambda rows: rows + [
+            {"Name": "AS1", "DesignType": "Steel", "FromFile": "No", "StartSect": "Median", "IncludedSec": "W10X100"}, {"Name": "AS1", "IncludedSec": "W12X26"}])
+        verified("steel sections", "Frame Section Property Definitions - Steel I/Wide Flange", lambda rows: None)
+        # A new row that takes the place of a table's only row gets its GUID from ETABS, like any other new row.
+        piers = "Pier Label Definitions"
+        only = s.read_table(session, piers, mode="ForEditing")[2]
+        check(len(only) == 1 and only[0]["GUID"], f"Expected one pier label with a GUID: {only}")
+        result = verified("new row in place of the only one", piers, lambda rows: [{"Name": "CORE", "Color": "Blue"}], deleteMissingRows=True)
+        check(piers in result["verifiedTableKeys"], f"Not verified: {result}")
+        # GUIDs are the program's internal IDs: written to the import log, never reported, and nobody has to keep them.
+        check("GUID" not in json.dumps(result.get("knownChanges") or []), f"GUID reported: {result}")
+        check("internal ID" in pathlib.Path(result["importLogPath"]).read_text(encoding="utf-8", errors="replace"), "GUID not in the log")
+        result = verified("same name without its GUID", piers, lambda rows: rows[0].update(GUID="", Color="Red"))
+        check(piers in result["verifiedTableKeys"], f"Not verified: {result}")
+        verified("same name with a GUID of its own", piers, lambda rows: rows[0].update(GUID="0f8fad5b-d9cb-469f-a165-70867728950e"))
+        # ETABS 23 ignores a steel code name it does not know and reports no error: the old code stays.
+        control = "Program Control"
+        result = edit_table(s, session, control, lambda rows: rows[0].update(StlFrmCode="EN 1993-1-1-2005"))
+        ignored(s, session, result, control, "StlFrmCode")
+        # Another name it knows, but stores under its own. That is a value nobody submitted, so the model is on hold.
+        result = edit_table(s, session, control, lambda rows: rows[0].update(StlFrmCode="Eurocode 3-2005"))
+        cells = [c for t in result.get("mismatches") or [] for c in t["cells"]]
+        check([c["field"] for c in cells] == ["StlFrmCode"] and "it stored another one" in cells[0]["note"], f"Other code name not flagged: {result}")
+        check(result["approval"]["status"] == "open" and result["approval"]["message"].startswith("The model is on hold"), f"Import result: {result}")
+        on_hold(s, session)
+        # The assistant corrects its own slip with the name ETABS uses. Nobody has to be asked.
+        stored = cells[0]["readBack"]
+        result = edit_table(s, session, control, lambda rows: rows[0].update(StlFrmCode=stored))
+        check(integrity(s, session) == "NeedsApproval" and result.get("approval"), f"Importing the stored value again settled it: {result}")
+        other = "AISC 360-16" if stored != "AISC 360-16" else "AISC 360-10"
+        result = edit_table(s, session, control, lambda rows: rows[0].update(StlFrmCode=other))
+        check(control in result["verifiedTableKeys"] and not result.get("approval") and integrity(s, session) == "Modified", f"Correction: {result}")
+    else:
+        verified("concrete section", "Frame Section Properties 01 - General",
+                 lambda rows: rows + [{"SectionName": "R12x24", "Material": "4000Psi", "Shape": "Rectangular", "t3": "24", "t2": "12"}])
+        # SAP2000 27.1 defect: it keeps its own expected concrete strength and reports no error. That must never verify.
+        result = edit_table(s, session, "Material Properties 03b - Concrete Data", lambda rows: rows[0].update(eFc="5.5"))
+        cells = [c for t in result.get("mismatches") or [] for c in t["cells"]]
+        check([c["field"] for c in cells] == ["eFc"] and "it stored another one" in cells[0]["note"], f"Replaced strength not flagged: {result}")
+        on_hold(s, session)
+        approve(s, session, result)
+        # From then on it ignores the edit: its value stays. Nothing in the model changed, so nothing is asked.
+        concrete = "Material Properties 03b - Concrete Data"
+        ignored(s, session, edit_table(s, session, concrete, lambda rows: rows[0].update(eFc="6.5")), concrete, "eFc")
     s.close(session, saveChanges=False)
 
 
@@ -574,6 +722,7 @@ def results_by_case_and_combination(s):
     append_row(path, {key: dead if value is None else value for key, value in s.profile["combo_row"].items()})
     result = s.call("apply_database", sessionId=session, directory=directory, tableKeys=[table])
     check(result["fatalErrors"] == 0 and result["errors"] == 0, f"Import errors: {result}")
+    check(not result.get("approval"), f"Ordinary edit needs approval: {result}")
     selections = s.call("list_result_selections", sessionId=session)
     check("IT-COMBO" in selections["combos"], f"IT-COMBO missing from {selections['combos']}")
     run = s.call("run_analysis", sessionId=session)
@@ -614,6 +763,7 @@ SCENARIOS = [
     ("failed-point", failed_point_advice_works, {"SAP2000"}),
     ("table-edit", table_edit_round_trip, {"SAP2000", "ETABS"}),
     ("kept-rows", rows_csi_keeps, {"SAP2000", "ETABS"}),
+    ("ordinary-edits", ordinary_edits_verify, {"SAP2000", "ETABS"}),
     ("analysis", analysis_and_results, {"SAP2000", "ETABS"}),
     ("case-selection", run_chosen_cases, {"SAP2000", "ETABS"}),
     ("result-selection", results_by_case_and_combination, {"ETABS"}),

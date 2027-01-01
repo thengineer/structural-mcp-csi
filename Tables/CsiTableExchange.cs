@@ -17,7 +17,7 @@ internal static class CsiTableExchange
         options = options?.Normalized();
         if (!Enum.IsDefined(mode)) throw new McpException("invalid_input: Unknown table read mode.");
         bool editing = mode == TableReadMode.ForEditing;
-        if (editing) session.RequireEditAccess();
+        if (editing) session.RequireEditAccess(correcting: tableKeys);
         if (editing && options?.Active == true) throw new McpException("invalid_input: Result filters apply to Display exports only.");
         if ((options?.ValueFields != null || options?.LocationFields != null) && options.Envelope is not (ResultEnvelope.AcrossCases or ResultEnvelope.ByCase))
             throw new McpException("invalid_input: valueFields and locationFields require a ByCase or AcrossCases envelope.");
@@ -87,7 +87,8 @@ internal static class CsiTableExchange
     public static TableApplyResult ApplyDatabase(CsiSession session, string directory, string[] tableKeys, CancellationToken cancellationToken = default,
         bool deleteMissingRows = false)
     {
-        session.RequireEditAccess();
+        session.RequireEditAccess(correcting: tableKeys);
+        var earlier = session.Open?.Tables ?? [];
         cancellationToken.ThrowIfCancellationRequested();
         ValidateSelection(session, tableKeys, true);
         string folder = Path.GetFullPath(directory);
@@ -159,6 +160,8 @@ internal static class CsiTableExchange
         // After commit begins, finish read-back even if the client cancels. The
         // model may already be changed and its actual outcome must be recorded.
         bool outcomeKnown = false;
+        string firstMismatch = "";
+        var open = new List<OpenTable>();
         try
         {
             Exception? applyFailure = null;
@@ -174,25 +177,58 @@ internal static class CsiTableExchange
             var unverified = new List<string>();
             var skipped = new List<SkippedImportRows>();
             var differences = new List<TableDifference>();
+            var adjusted = new List<TableAdjustments>();
+            var mismatches = new List<TableMismatch>();
+            var notApplied = new List<TableEditsNotApplied>();
+            bool allRead = true;
             foreach (var item in pending)
             {
                 try
                 {
                     var actual = ExportFromCsi(session, item.Key, item.Fields, true, out _);
-                    if (Matches(item.Data, actual, item.Fields))
+                    var check = ReadBack.Compare(item.Key, item.Before, item.Data, actual, item.Fields);
+                    var first = earlier.FirstOrDefault(t => t.Key == item.Key);
+                    if (first is not null) check = check.With(ReadBack.Compare(item.Key, first.Before, first.Submitted, actual, item.Fields), first.Check);
+                    if (!check.SubmittedRowsPresent)
+                        open.Add(first is null ? new(item.Key, item.Before, item.Data, item.Fields, check) : first with { Check = check });
+                    foreach (var cell in check.Rounded.Concat(check.Known)) logFile.WriteLine($"'{item.Key}': {Line(cell)}");
+                    foreach (var cell in check.Mismatches) logFile.WriteLine($"'{item.Key}': MISMATCH {Line(cell)}");
+                    foreach (var cell in check.NotApplied) logFile.WriteLine($"'{item.Key}': NOT APPLIED {Line(cell)}");
+                    if (check.ListedInOtherOrder) logFile.WriteLine($"'{item.Key}': the list came back in another order.");
+                    if (check.Known.Length > 0) adjusted.Add(Shown(item.Key, check.Known));
+                    if (check.Verified)
                     {
                         verified.Add(item.Key);
                         continue;
                     }
                     logFile.WriteLine($"Read-back differs for '{item.Key}' (submitted {item.Data.RowCount}, read back {actual.RowCount} rows).");
                     // Rows CSI kept or added on its own leave a known state: every submitted row is in the model.
-                    if (ExtraRows(item.Before, item.Data, actual, item.Fields) is { } extra)
+                    if (check.KeptRows.Length + check.AddedRows.Length > 0 && check.SubmittedRowsPresent)
                     {
-                        logFile.WriteLine($"All submitted rows are present. CSI kept {extra.Kept.Length} row(s) the edit left out: {string.Join(", ", extra.Kept)}. " +
-                            $"CSI added {extra.Added.Length} row(s): {string.Join(", ", extra.Added)}.");
-                        differences.Add(new(item.Key, Capped(extra.Kept, 10, ""), Capped(extra.Added, 10, "")));
+                        logFile.WriteLine($"All submitted rows are present. CSI kept {check.KeptRows.Length} row(s) the edit left out: {string.Join(", ", check.KeptRows)}. " +
+                            $"CSI added {check.AddedRows.Length} row(s): {string.Join(", ", check.AddedRows)}.");
+                        differences.Add(new(item.Key, Capped(Counted(check.KeptRows), 10, ""), Capped(Counted(check.AddedRows), 10, "")));
+                    }
+                    // An edit CSI ignored leaves a known state too, the one from before. The table is not as submitted, so it does not verify.
+                    if (check.NotApplied.Length > 0)
+                    {
+                        logFile.WriteLine($"CSI did not apply {check.NotApplied.Length} edit(s) in '{item.Key}'. These cells hold the values from before the import.");
+                        notApplied.Add(new(item.Key, check.NotApplied.Length, check.NotApplied.Take(ShownCells).ToArray()));
+                    }
+                    if (check.SubmittedRowsPresent)
+                    {
+                        if (check.NotApplied.Length > 0) unverified.Add(item.Key);
                         continue;
                     }
+                    if (check.MissingRows.Length > 0) logFile.WriteLine($"Submitted rows not in the model: {string.Join(", ", check.MissingRows)}.");
+                    string? order = check.ReorderedRecords.Length > 0 ? ReadBack.OrderText(check.ReorderedRecords) : null;
+                    if (order is not null) logFile.WriteLine($"'{item.Key}': {order}, which can change their meaning.");
+                    if (firstMismatch.Length == 0)
+                        firstMismatch = $" '{item.Key}': " + (check.Mismatches.Length > 0
+                            ? $"{Line(check.Mismatches[0])}{(check.Mismatches.Length > 1 ? $", and {check.Mismatches.Length - 1} more" : "")}."
+                            : check.MissingRows.Length > 0 ? $"submitted rows are missing: {string.Join(", ", Capped(check.MissingRows, 10, ""))}." : $"{order}.");
+                    mismatches.Add(new(item.Key, check.Mismatches.Length, check.Mismatches.Take(ShownCells).ToArray(),
+                        check.MissingRows.Length > 0 ? Capped(check.MissingRows, 10, "") : null, order));
                     if (item.Key == "Load Pattern Definitions - Auto Seismic - User Coefficient")
                     {
                         var missing = MissingUserCoefficientPatterns(item.Data, actual);
@@ -203,20 +239,48 @@ internal static class CsiTableExchange
                         }
                     }
                 }
-                catch (Exception ex) { logFile.WriteLine($"Read-back failed for '{item.Key}': {ex.Message}"); }
+                catch (Exception ex)
+                {
+                    allRead = false;
+                    logFile.WriteLine($"Read-back failed for '{item.Key}': {ex.Message}");
+                }
                 unverified.Add(item.Key);
             }
             if (applyFailure != null)
                 throw new McpException($"apply_interrupted: CSI apply was interrupted. Verified {verified.Count} of {pending.Count} tables. See {logPath} before retrying.", applyFailure);
-            outcomeKnown = code == 0 && fatal == 0 && errors == 0 && unverified.Count == 0;
-            if (outcomeKnown) session.MarkModified();
+            // Tables this correction left out can have changed along with the corrected ones.
+            foreach (var table in earlier.Where(t => !tableKeys.Contains(t.Key)))
+            {
+                try
+                {
+                    var check = ReadBack.Compare(table.Key, table.Before, table.Submitted, ExportFromCsi(session, table.Key, table.Fields, true, out _), table.Fields);
+                    if (!check.SubmittedRowsPresent) open.Add(table with { Check = check });
+                }
+                catch (Exception ex)
+                {
+                    allRead = false;
+                    logFile.WriteLine($"Read-back failed for '{table.Key}': {ex.Message}");
+                }
+            }
+            // The outcome is known once CSI reports no error and every table could be read back. Major differences are then for the user to judge.
+            outcomeKnown = allRead && code == 0 && fatal == 0 && errors == 0;
+            ApprovalResult? approval = null;
+            if (outcomeKnown && open.Count > 0)
+            {
+                var question = OpenDifferences.InTables(session.Product, open.ToArray(), logPath);
+                session.AwaitApproval(question);
+                approval = ChangeApproval.AfterImport(question);
+            }
+            else if (outcomeKnown) session.MarkModified();
             var messages = ImportWarnings(log);
             return new(code, fatal, errors, warnings, info, logPath, verified.ToArray(), unverified.ToArray(), skipped.ToArray(),
-                differences.Count > 0 ? differences.ToArray() : null, messages.Length > 0 ? Capped(messages, 20, " in the import log") : null);
+                differences.Count > 0 ? differences.ToArray() : null, messages.Length > 0 ? Capped(messages, 20, " in the import log") : null,
+                mismatches.Count > 0 ? mismatches.ToArray() : null, adjusted.Count > 0 ? adjusted.ToArray() : null, approval,
+                notApplied.Count > 0 ? notApplied.ToArray() : null);
         }
         finally
         {
-            if (!outcomeKnown) session.MarkUncertain($"Table apply outcome was not fully verified. See '{logPath}'.");
+            if (!outcomeKnown) session.MarkUncertain($"Table apply outcome was not fully verified.{firstMismatch} See '{logPath}'.");
         }
     }
 
@@ -224,6 +288,8 @@ internal static class CsiTableExchange
     /// Existing rows that the submitted table no longer contains. With a unique row identifier
     /// (GUID or UniqueName) each one is found exactly, so renamed, edited and reordered rows are
     /// not counted. Without one, only a lower row count is certain; labels that are gone are named.
+    /// A GUID is the program's internal ID, which nobody should have to keep: where each row has its
+    /// own name, a row whose GUID is gone or rewritten is still there if a new row has its name.
     /// </summary>
     internal static (int Count, string[] Labels) RowsLeftOut(TableData current, TableData submitted)
     {
@@ -235,7 +301,11 @@ internal static class CsiTableExchange
             if (ids.All(value => value.Length > 0) && ids.Distinct(StringComparer.Ordinal).Count() == ids.Length)
             {
                 var kept = Enumerable.Range(0, submitted.RowCount).Select(row => submitted.Cells[row * width + id]).ToHashSet(StringComparer.Ordinal);
-                var gone = RowLabels(current, rows.Where(row => !kept.Contains(ids[row])).ToArray());
+                var names = RowLabels(current, rows.ToArray());
+                var known = ids.ToHashSet(StringComparer.Ordinal);
+                var renewed = current.FieldKeys[id] != "GUID" || names.Distinct(StringComparer.Ordinal).Count() != names.Length ? []
+                    : RowLabels(submitted, Enumerable.Range(0, submitted.RowCount).Where(row => !known.Contains(submitted.Cells[row * width + id])).ToArray()).ToHashSet(StringComparer.Ordinal);
+                var gone = rows.Where(row => !kept.Contains(ids[row]) && !renewed.Contains(names[row])).Select(row => names[row]).ToArray();
                 return (gone.Length, gone);
             }
         }
@@ -259,7 +329,7 @@ internal static class CsiTableExchange
             int col = Array.IndexOf(data.FieldKeys, "Name");
             return col < 0 ? [] : Enumerable.Range(0, data.RowCount).Select(row => data.Cells[row * data.FieldKeys.Length + col]).Where(s => !string.IsNullOrWhiteSpace(s));
         }
-        return Names(expected).Except(Names(actual), StringComparer.Ordinal).Distinct().ToArray();
+        return Names(expected).Except(Names(actual), StringComparer.OrdinalIgnoreCase).Distinct().ToArray();
     }
 
     // Returns the requested tables that CSI marks as empty in this model.
@@ -332,83 +402,20 @@ internal static class CsiTableExchange
 
     private static int IdColumn(TableData table) => Array.FindIndex(table.FieldKeys, key => key is "GUID" or "UniqueName");
 
-    private static bool[] MeasuredColumns(TableData table, TableField[] fields) =>
-        table.FieldKeys.Select(key => fields.Any(f => f.FieldKey == key && !string.IsNullOrWhiteSpace(f.Units))).ToArray();
+    private const int ShownCells = 20, ShownExamples = 3;
 
-    private static bool SameRow(TableData expected, int row, TableData actual, int other, bool[] measured, int skip)
-    {
-        int width = expected.FieldKeys.Length;
-        for (int col = 0; col < width; col++)
-        {
-            if (col == skip) continue;
-            string left = expected.Cells[row * width + col], right = actual.Cells[other * width + col];
-            if (left == right) continue;
-            // Model labels such as 001 are strings. Only unit-bearing columns get numeric comparison.
-            if (!measured[col] || !SameDecimalText(left, right))
-                return false;
-        }
-        return true;
-    }
+    private static string Line(CellDifference cell) =>
+        $"{cell.Row}, {cell.Field}{(cell.Units is null ? "" : $" [{cell.Units}]")}: submitted '{cell.Submitted}', read back '{cell.ReadBack}' ({cell.Note})";
 
-    /// <summary>
-    /// For a read-back that failed verification: the read-back rows that no submitted row accounts
-    /// for, when every submitted row is present. Null when a submitted row is missing or changed.
-    /// CSI leaves such rows behind when it refuses to delete an item that is still referenced.
-    /// Row order is ignored; this explains a mismatch and never verifies anything.
-    /// </summary>
-    internal static int[]? RetainedRows(TableData expected, TableData actual, TableField[] fields)
-    {
-        if (actual.RowCount <= expected.RowCount || !expected.FieldKeys.SequenceEqual(actual.FieldKeys)) return null;
-        int width = expected.FieldKeys.Length, id = IdColumn(expected);
-        var measured = MeasuredColumns(expected, fields);
-        var unclaimed = Enumerable.Range(0, actual.RowCount).ToList();
-        for (int row = 0; row < expected.RowCount; row++)
-        {
-            // A row added in the edit has no identifier yet, so it matches on every other field.
-            int skip = id >= 0 && expected.Cells[row * width + id].Length == 0 ? id : -1;
-            int index = unclaimed.FindIndex(other => SameRow(expected, row, actual, other, measured, skip));
-            if (index < 0) return null;
-            unclaimed.RemoveAt(index);
-        }
-        return unclaimed.ToArray();
-    }
+    // A few values per column. New colors and IDs differ in each row and say nothing, so one is enough there.
+    private static TableAdjustments Shown(string key, CellDifference[] cells) =>
+        new(key, cells.Length, cells.GroupBy(cell => (cell.Field, cell.Units, cell.Note)).Take(ShownCells).Select(g => new FieldAdjustments(g.Key.Field, g.Key.Units, g.Key.Note, g.Count(),
+            g.DistinctBy(cell => (cell.Submitted, cell.ReadBack)).Take(g.Key.Field is "GUID" or "Color" ? 1 : ShownExamples)
+                .Select(cell => $"{cell.Row}: {OpenDifferences.Values(cell)}").ToArray())).ToArray());
 
-    /// <summary>
-    /// For a read-back that holds every submitted row plus others: the other rows, split into
-    /// those CSI kept (identical to a row from before the apply) and those CSI added on its own.
-    /// Null when the difference is anything else, including a kept row whose content changed.
-    /// </summary>
-    internal static (string[] Kept, string[] Added)? ExtraRows(TableData before, TableData submitted, TableData actual, TableField[] fields)
-    {
-        if (!before.FieldKeys.SequenceEqual(actual.FieldKeys) || RetainedRows(submitted, actual, fields) is not { } extra) return null;
-        int width = actual.FieldKeys.Length, id = IdColumn(actual);
-        var measured = MeasuredColumns(actual, fields);
-        if (id < 0)
-        {
-            // Without an identifier row order can carry meaning, so the submitted rows must still be in order.
-            var claimed = Enumerable.Range(0, actual.RowCount).Except(extra).ToArray();
-            for (int row = 0; row < submitted.RowCount; row++)
-                if (!SameRow(submitted, row, actual, claimed[row], measured, -1)) return null;
-        }
-        var earlier = Enumerable.Range(0, before.RowCount).ToList();
-        var kept = new List<int>();
-        var added = new List<int>();
-        foreach (int row in extra)
-        {
-            int index = earlier.FindIndex(old => SameRow(before, old, actual, row, measured, -1));
-            if (index >= 0)
-            {
-                earlier.RemoveAt(index);
-                kept.Add(row);
-                continue;
-            }
-            // Same identifier as before but other content: CSI changed a row nobody submitted.
-            string key = id >= 0 ? actual.Cells[row * width + id] : "";
-            if (key.Length > 0 && earlier.Any(old => before.Cells[old * width + id] == key)) return null;
-            added.Add(row);
-        }
-        return (RowLabels(actual, kept.ToArray()), RowLabels(actual, added.ToArray()));
-    }
+    /// <summary>Each name once, with the number of rows that share it.</summary>
+    private static string[] Counted(string[] names) =>
+        names.GroupBy(name => name).Select(g => g.Count() == 1 ? g.Key : $"{g.Key} ({g.Count()} rows)").ToArray();
 
     private static string[] Capped(string[] items, int limit, string where) =>
         items.Length <= limit ? items : [.. items.Take(limit), $"and {items.Length - limit} more{where}"];
@@ -432,61 +439,5 @@ internal static class CsiTableExchange
             if (text.Count > 0) found.Add(table + string.Join(" ", text));
         }
         return found.ToArray();
-    }
-
-    internal static bool Matches(TableData expected, TableData actual, TableField[] fields)
-    {
-        if (expected.RowCount != actual.RowCount || !expected.FieldKeys.SequenceEqual(actual.FieldKeys)) return false;
-        int width = expected.FieldKeys.Length;
-        var measured = MeasuredColumns(expected, fields);
-        // Reorder only when CSI provides a unique row identifier. In other tables row order
-        // can carry meaning (for example, points defining a curve).
-        int id = IdColumn(expected);
-        var byId = new Dictionary<string, int>(StringComparer.Ordinal);
-        if (id >= 0)
-        {
-            for (int row = 0; row < actual.RowCount; row++)
-            {
-                string value = actual.Cells[row * width + id];
-                if (value.Length == 0 || !byId.TryAdd(value, row)) { byId.Clear(); break; }
-            }
-        }
-        bool Same(int row, int other, int skip) => SameRow(expected, row, actual, other, measured, skip);
-
-        if (byId.Count == 0)
-        {
-            for (int row = 0; row < expected.RowCount; row++)
-                if (!Same(row, row, -1)) return false;
-            return true;
-        }
-
-        // Rows added in the edit have no identifier yet; CSI assigns one on import. Match them
-        // against the read-back rows no existing identifier claimed, on every other field.
-        var added = new List<int>();
-        for (int row = 0; row < expected.RowCount; row++)
-        {
-            string key = expected.Cells[row * width + id];
-            if (key.Length == 0) added.Add(row);
-            else if (!byId.Remove(key, out int other) || !Same(row, other, -1)) return false;
-        }
-        var unclaimed = byId.Values.Order().ToList();
-        foreach (int row in added)
-        {
-            int index = unclaimed.FindIndex(other => Same(row, other, id));
-            if (index < 0) return false;
-            unclaimed.RemoveAt(index);
-        }
-        return true;
-    }
-
-    private static bool SameDecimalText(string left, string right)
-    {
-        const NumberStyles style = NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint;
-        if (!decimal.TryParse(left, style, CultureInfo.InvariantCulture, out _) ||
-            !decimal.TryParse(right, style, CultureInfo.InvariantCulture, out _)) return false;
-        // Compare digits after trimming only fractional padding. Parsing values for equality
-        // can round distinct, very small values to zero and falsely verify a changed result.
-        static string TrimPadding(string value) => value.Contains('.') ? value.TrimEnd('0').TrimEnd('.') : value;
-        return TrimPadding(left) == TrimPadding(right);
     }
 }

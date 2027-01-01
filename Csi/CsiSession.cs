@@ -5,7 +5,7 @@ using System.Text.Json.Serialization;
 namespace CsiMcp;
 
 [JsonConverter(typeof(JsonStringEnumConverter<ModelIntegrity>))]
-public enum ModelIntegrity { Ready, Modified, Uncertain }
+public enum ModelIntegrity { Ready, Modified, NeedsApproval, Uncertain }
 
 public sealed record SessionInfo(Guid SessionId, string ModelPath, string InstallationId, string Product, OpenMode Mode,
     int? ProcessId, ModelIntegrity Integrity = ModelIntegrity.Ready, string? IntegrityDetail = null, bool IsStale = false);
@@ -47,7 +47,8 @@ internal sealed class CsiSession(cOAPI application, Installation installation, s
 
     internal ModelUnits SetPresentUnits(eUnits units)
     {
-        RequireKnownIntegrity();
+        // Open differences are compared again in the units they were found in.
+        RequireApproved();
         if (!Enum.IsDefined(units)) throw new McpException("invalid_input: Unknown CSI unit system.");
         Check(SapModel.SetPresentUnits(units), "Set present units");
         InvalidateExports();
@@ -59,6 +60,7 @@ internal sealed class CsiSession(cOAPI application, Installation installation, s
     {
         CheckModelPath();
         if (saveChanges && Mode != OpenMode.ReadWrite) throw new McpException("read_only_session: Explicit save requires ReadWrite.");
+        if (saveChanges) RequireSavable();
         using var launch = new LaunchTrace($"{ToolCall.Current?.Tool} {InstallationId} '{ModelPath}' to '{path}' {mode}, session {Id}");
         launch.Step("check_version", "version_check_failed", "Read running CSI version", () =>
         {
@@ -91,6 +93,8 @@ internal sealed class CsiSession(cOAPI application, Installation installation, s
             _lastAnalysis = null;
             Integrity = ModelIntegrity.Ready;
             IntegrityDetail = null;
+            Open = null;
+            _saveApproved = false;
         }
         catch (Exception ex)
         {
@@ -102,21 +106,79 @@ internal sealed class CsiSession(cOAPI application, Installation installation, s
     internal void MarkModified(bool preserveAnalysis = false)
     {
         if (!preserveAnalysis) _lastAnalysis = null;
-        if (Integrity != ModelIntegrity.Uncertain) Integrity = ModelIntegrity.Modified;
+        if (Integrity == ModelIntegrity.Uncertain) return;
+        // Coming from NeedsApproval, only a correction that settled every difference gets here.
+        Open = null;
+        IntegrityDetail = null;
+        Integrity = ModelIntegrity.Modified;
     }
 
     internal void MarkUncertain(string detail)
     {
         if (!detail.StartsWith("Analysis outcome", StringComparison.Ordinal)) _lastAnalysis = null;
+        IntegrityDetail = IntegrityDetail is null ? detail : Integrity == ModelIntegrity.NeedsApproval ? $"{detail} Before that: {IntegrityDetail}" : IntegrityDetail;
         Integrity = ModelIntegrity.Uncertain;
-        IntegrityDetail ??= detail;
+        Open = null;
+        _saveQuestion = null;
+        _saveApproved = false;
         _exports.Clear();
+    }
+
+    /// <summary>What CSI did differently and the user has not approved. Set only while <see cref="ModelIntegrity.NeedsApproval"/>.</summary>
+    internal OpenDifferences? Open { get; private set; }
+    private bool _saveApproved;
+    private OpenDifferences? _saveQuestion;
+
+    internal void AwaitApproval(OpenDifferences open)
+    {
+        _lastAnalysis = null;
+        Open = open;
+        Integrity = ModelIntegrity.NeedsApproval;
+        IntegrityDetail = $"{Product} changed values in {string.Join(", ", open.Tables.Select(t => $"'{t.Key}'"))} that the user has not approved. See '{open.LogPath}'.";
+    }
+
+    /// <summary>What the user can approve: open differences, or saving a model whose state is unknown. Null when there is nothing.</summary>
+    internal OpenDifferences? ToApprove() => Integrity switch
+    {
+        ModelIntegrity.NeedsApproval => Open,
+        ModelIntegrity.Uncertain when Mode == OpenMode.ReadWrite && !_saveApproved => _saveQuestion ??= OpenDifferences.UnknownState(IntegrityDetail),
+        _ => null
+    };
+
+    /// <summary>False if something else is open by now, which this approval does not cover.</summary>
+    internal bool Approve(OpenDifferences approved, string how)
+    {
+        if (!ReferenceEquals(approved, ToApprove())) return false;
+        if (Integrity == ModelIntegrity.Uncertain) return _saveApproved = true;
+        Open = null;
+        Integrity = ModelIntegrity.Modified;
+        IntegrityDetail = null;
+        if (approved.LogPath is { } log)
+            Cleanup.TryReport(() => File.AppendAllText(log, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {how}:{Environment.NewLine}{approved.Question}{Environment.NewLine}"), "Could not log the approval");
+        return true;
+    }
+
+    /// <param name="correcting">Tables the call works on: those with open differences may be corrected.</param>
+    internal void RequireApproved(string[]? correcting = null)
+    {
+        RequireKnownIntegrity();
+        if (Integrity != ModelIntegrity.NeedsApproval || correcting is not null && correcting.All(key => Open!.Tables.Any(t => t.Key == key))) return;
+        throw new McpException($"approval_required: {IntegrityDetail} Call approve_changes, which asks the user. Alternatives: correct the same tables with read_database (ForEditing) and apply_database, " +
+            "or ask the user before close_model with saveChanges=false, which also discards all other unsaved changes.");
+    }
+
+    // Saving and reopening would otherwise turn an unapproved change into a clean model.
+    private void RequireSavable()
+    {
+        if (Integrity == ModelIntegrity.Uncertain && !_saveApproved)
+            throw new McpException($"approval_required: Not saved. {IntegrityDetail} Only the user can decide to save this state: call approve_changes, then save. saveChanges=false discards all unsaved changes; ask the user first.");
+        if (Integrity == ModelIntegrity.NeedsApproval) RequireApproved();
     }
 
     internal void RequireKnownIntegrity()
     {
         if (Integrity == ModelIntegrity.Uncertain)
-            throw new McpException($"needs_recovery: Session {Id} needs recovery: {IntegrityDetail} Inspect the model before further changes. Use show_model_for_recovery or close_model with an explicit saveChanges decision.");
+            throw new McpException($"needs_recovery: Session {Id} needs recovery: {IntegrityDetail} Inspect the model before further changes. Use show_model_for_recovery, then let the user decide: approve_changes to save this state, or close_model with saveChanges=false.");
     }
 
     internal static void Check(int code, string operation, string? errorCode = null)
@@ -151,10 +213,10 @@ internal sealed class CsiSession(cOAPI application, Installation installation, s
         throw new McpException($"model_path_mismatch: Session {Id} expected '{ModelPath}', but CSI reports '{actual}'.");
     }
 
-    public void RequireEditAccess()
+    public void RequireEditAccess(string[]? correcting = null)
     {
         if (Mode != OpenMode.ReadWrite) throw new McpException($"read_only_session: This operation requires ReadWrite. This session is {Mode}.");
-        RequireKnownIntegrity();
+        RequireApproved(correcting);
     }
 
     public void RememberExport(EditSnapshot snapshot) => _exports[snapshot.CsvPath] = snapshot;
@@ -200,7 +262,7 @@ internal sealed class CsiSession(cOAPI application, Installation installation, s
     public AnalysisRunResult RunAnalysis(string[]? cases = null)
     {
         if (Mode == OpenMode.ReadOnly) throw new McpException("read_only_session: ReadOnly sessions cannot run analysis.");
-        RequireKnownIntegrity();
+        RequireApproved();
         // An empty list means the same as none: run what the model has flagged.
         if (cases is { Length: 0 }) cases = null;
         string[]? chosen = null;
@@ -447,9 +509,11 @@ internal sealed class CsiSession(cOAPI application, Installation installation, s
         if (saveChanges == true && Mode != OpenMode.ReadWrite)
             throw new McpException("read_only_session: Explicit save requires a ReadWrite session.");
         if (Integrity == ModelIntegrity.Uncertain && saveChanges is null && Mode == OpenMode.ReadWrite)
-            throw new McpException($"needs_recovery: Automatic save blocked: {IntegrityDetail} Inspect the model and explicitly choose saveChanges true or false.");
+            throw new McpException($"needs_recovery: Automatic save blocked: {IntegrityDetail} Inspect the model and let the user decide between approve_changes with saveChanges true, and saveChanges false.");
+        bool save = saveChanges ?? Mode == OpenMode.ReadWrite;
+        if (save) RequireSavable();
         CheckModelPath();
-        if (saveChanges ?? Mode == OpenMode.ReadWrite)
+        if (save)
         {
             Check(SapModel.File.Save(ModelPath), $"Save {ModelPath}", "save_failed");
         }

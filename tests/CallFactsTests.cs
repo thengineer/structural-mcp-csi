@@ -54,10 +54,16 @@ public sealed class CallFactsTests : IDisposable
     [InlineData(0, 0, true, true, "not_verified")]
     [InlineData(0, 2, true, true, "csi_errors")]
     [InlineData(1, 0, false, false, "csi_errors")]
-    public void TheWorstImportOutcomeWins(int code, int errors, bool unverified, bool differences, string expected)
+    [InlineData(0, 0, true, true, "edits_not_applied", "Story Forces")]
+    [InlineData(0, 0, true, true, "not_verified", "Joint Reactions")]
+    [InlineData(0, 0, true, true, "not_verified", "Story Forces", true)]
+    [InlineData(0, 2, true, true, "csi_errors", "Story Forces")]
+    public void TheWorstImportOutcomeWins(int code, int errors, bool unverified, bool differences, string expected, string? ignoredIn = null, bool mismatch = false)
     {
         var facts = CallFacts.Of(new TableApplyResult(code, 0, errors, 0, 0, @"C:\log", [], unverified ? ["Story Forces"] : [],
-            TablesWithDifferences: differences ? [new("Joint Reactions", [], ["row"])] : null))!;
+            TablesWithDifferences: differences ? [new("Joint Reactions", [], ["row"])] : null,
+            Mismatches: mismatch ? [new("Story Forces", 1, [])] : null,
+            EditsNotApplied: ignoredIn is null ? null : [new(ignoredIn, 1, [])]))!;
         Assert.Equal(expected, facts.Result);
         Assert.False(facts.CsiWarnings);
     }

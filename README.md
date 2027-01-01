@@ -79,6 +79,7 @@ Example prompts:
 - `get_table_fields`: Fields of one exact table key.
 - `read_database`: Export tables to CSVs in directory.
 - `apply_database`: Apply edited CSVs from this session's ForEditing export (same directory + tableKeys).
+- `approve_changes`: Ask the user to keep open differences after apply_database, or to save a model in unknown state (then close_model saveChanges=true).
 - `list_result_selections`: Case, combo and group names for read_database.
 
 **Analysis**
@@ -103,6 +104,18 @@ Example prompts:
 ## Your feedback matters
 
 Every workflow reveals something new: a place where an agent gets stuck, or a limitation of ETABS or SAP2000. When an agent gets stuck, it drafts a report of what got in its way, with the error log and without names or file paths. You see the exact text and approve it before anything is sent. You can also ask for one: *"Report what just got in your way."*
+
+
+## You approve what ETABS and SAP2000 change
+
+ETABS and SAP2000 sometimes store something else than they were told. After every table edit, the server compares the whole table with what was submitted:
+
+- **Rounding**, capitalization and lists in another order are accepted.
+- **Minor changes**, such as a unit mass adjusted to the unit weight, are reported to the assistant, and work continues.
+- **Ignored edits** are reported the same way: the program kept the old value, so the model did not change there.
+- **Major changes**, such as a value the program replaced with its own or a possible unit error, put the model on hold: the server does not edit further, run an analysis or a design, or save the model. The assistant can correct its own slip in the same table. To keep what ETABS or SAP2000 stored, it needs your approval. You are asked in a form: Accept keeps it, Decline does not. If your AI client cannot show forms, the assistant asks you in the chat.
+
+This does not replace your own check of the model and its results.
 
 
 ## Requirements

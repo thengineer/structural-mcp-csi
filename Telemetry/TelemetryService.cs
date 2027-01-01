@@ -115,7 +115,7 @@ public sealed class TelemetryService : IHostedService, IDisposable
     private static void AddFacts(Dictionary<string, object> properties, ToolCall call, ToolOutcome outcome, TableCatalog? catalog)
     {
         if (call.ModelState is { } state)
-            properties["model_state"] = state switch { ModelIntegrity.Ready => "ready", ModelIntegrity.Modified => "modified", _ => "uncertain" };
+            properties["model_state"] = state switch { ModelIntegrity.Ready => "ready", ModelIntegrity.Modified => "modified", ModelIntegrity.NeedsApproval => "needs_approval", _ => "uncertain" };
         if (ProblemCategories.All.FirstOrDefault(c => c.Category == call.ReportCategory) is { Code: { } kind }) properties["report_category"] = kind;
         var facts = outcome == ToolOutcome.Success ? call.Facts : null;
         if (facts is not null && CallFacts.Results.TryGetValue(facts.Result, out var result))

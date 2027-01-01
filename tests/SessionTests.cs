@@ -89,6 +89,11 @@ public class SessionTests
         _app.Verify(a => a.ApplicationExit(false), Times.Never());
         session.ShowForRecovery();
         _app.Verify(a => a.Unhide(), Times.Once());
+        if (save)
+        {
+            Assert.StartsWith("approval_required", Assert.Throws<McpException>(() => session.Close(true)).Message);
+            Assert.True(session.Approve(session.ToApprove()!, "Approved"));
+        }
         session.Close(save);
         _file.Verify(f => f.Save(_path), save ? Times.Once() : Times.Never());
         _app.Verify(a => a.ApplicationExit(false), Times.Once());

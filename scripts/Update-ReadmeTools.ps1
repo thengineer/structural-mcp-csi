@@ -28,7 +28,7 @@ $groups = [ordered]@{
         'open_model', 'switch_model', 'model_info', 'set_present_units', 'unlock_model', 'list_sessions', 'close_model',
         'take_screenshot', 'show_model_for_recovery'
     'Geometry' = 'add_geometry', 'set_story_definitions'
-    'Database tables and results' = 'search_table_names', 'get_table_fields', 'read_database', 'apply_database',
+    'Database tables and results' = 'search_table_names', 'get_table_fields', 'read_database', 'apply_database', 'approve_changes',
         'list_result_selections'
     'Analysis' = 'run_analysis', 'refresh_analysis'
     'Design' = 'run_design', 'set_frame_design_procedure', 'set_steel_design_overwrites'

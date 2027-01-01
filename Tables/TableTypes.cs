@@ -17,7 +17,21 @@ public sealed record TableExport(string TableKey, string CsvPath, int RowCount);
 public sealed record SkippedImportRows(string TableKey, string[] MissingNames, int SubmittedRows, int ReadBackRows);
 public sealed record TableApplyResult(int ReturnCode, int FatalErrors, int Errors, int Warnings,
     int InformationMessages, string ImportLogPath, string[] VerifiedTableKeys, string[] UnverifiedTableKeys, SkippedImportRows[]? SkippedRows = null,
-    TableDifference[]? TablesWithDifferences = null, string[]? CsiWarnings = null);
+    TableDifference[]? TablesWithDifferences = null, string[]? CsiWarnings = null,
+    TableMismatch[]? Mismatches = null, TableAdjustments[]? KnownChanges = null, ApprovalResult? Approval = null,
+    TableEditsNotApplied[]? EditsNotApplied = null);
+/// <summary>Edits CSI ignored: these cells still hold the value from before the import. The import log lists every cell.</summary>
+public sealed record TableEditsNotApplied(string TableKey, int CellCount, CellDifference[] Cells);
+/// <summary>approved, declined or open: whether the user accepted what CSI did differently, and what to do next.</summary>
+public sealed record ApprovalResult(string Status, string Message);
+/// <summary>One cell that came back other than submitted, and why, as far as known.</summary>
+public sealed record CellDifference(string Row, string Field, string? Units, string Submitted, string ReadBack, string Note);
+/// <summary>What does not match in a table. The import log lists every cell.</summary>
+public sealed record TableMismatch(string TableKey, int CellCount, CellDifference[] Cells, string[]? MissingRows = null, string? RowOrder = null);
+/// <summary>Minor changes CSI is known to make on its own. The import log lists every cell.</summary>
+public sealed record TableAdjustments(string TableKey, int CellCount, FieldAdjustments[] Fields);
+/// <summary>What CSI did in one column and why, with a few of the values as "row: submitted → now in the model".</summary>
+public sealed record FieldAdjustments(string Field, string? Units, string Note, int CellCount, string[] Examples);
 /// <summary>A table that holds every submitted row plus rows CSI kept or added on its own.</summary>
 public sealed record TableDifference(string TableKey, string[] RowsKeptByCsi, string[] RowsAddedByCsi);
 

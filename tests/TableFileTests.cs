@@ -48,101 +48,8 @@ public class TableFileTests
         Assert.Equal(new[] { "A", "x\r\ny", "" }, data.Cells);
     }
 
-    [Fact]
-    public void ReadbackPreservesNumericLookingIdentifiers()
-    {
-        var first = new TableData(["Name","Z"], 1, ["001","2.00"]);
-        Assert.True(CsiTableExchange.Matches(first, first with { Cells = ["001","2"] }, Fields));
-        Assert.False(CsiTableExchange.Matches(first, first with { Cells = ["1","2.00"] }, Fields));
-        Assert.False(CsiTableExchange.Matches(first with { Cells = ["001","0.000000000000000000000000000001"] },
-            first with { Cells = ["001","0"] }, Fields));
-    }
-
-    private static readonly TableField[] Patterns = [
-        new("Name", "Name", null, true), new("Type", "Type", null, true), new("SelfWtMult", "Self Weight", null, true),
-        new("GUID", "GUID", null, true)
-    ];
-
     private static TableData PatternTable(params string[][] rows) =>
         new(["Name", "Type", "SelfWtMult", "GUID"], rows.Length, rows.SelectMany(row => row).ToArray());
-
-    [Fact]
-    public void AddedRowWithoutGuidMatchesTheRowCsiCreated()
-    {
-        // CSI-009: CSI assigns the GUID on import, and may return rows in another order.
-        var submitted = PatternTable(["Dead", "Dead", "1", "g-dead"], ["IT_LIVE", "Live", "0", ""]);
-        var readBack = PatternTable(["IT_LIVE", "Live", "0", "g-new"], ["Dead", "Dead", "1", "g-dead"]);
-        Assert.True(CsiTableExchange.Matches(submitted, readBack, Patterns));
-    }
-
-    [Fact]
-    public void AddedRowMustStillMatchOnEveryOtherField()
-    {
-        var submitted = PatternTable(["Dead", "Dead", "1", "g-dead"], ["IT_LIVE", "Live", "0", ""]);
-        Assert.False(CsiTableExchange.Matches(submitted,
-            PatternTable(["Dead", "Dead", "1", "g-dead"], ["IT_LIVE", "Dead", "0", "g-new"]), Patterns));
-        // An existing row cannot stand in for the added one.
-        Assert.False(CsiTableExchange.Matches(submitted,
-            PatternTable(["Dead", "Dead", "1", "g-dead"], ["Dead", "Dead", "1", "g-copy"]), Patterns));
-    }
-
-    [Fact]
-    public void ExistingRowsStillMatchByGuid()
-    {
-        var submitted = PatternTable(["Dead", "Dead", "1", "g-dead"], ["Live", "Live", "0", "g-live"]);
-        Assert.True(CsiTableExchange.Matches(submitted,
-            PatternTable(["Live", "Live", "0", "g-live"], ["Dead", "Dead", "1", "g-dead"]), Patterns));
-        Assert.False(CsiTableExchange.Matches(submitted,
-            PatternTable(["Dead", "Dead", "1", "g-dead"], ["Live", "Live", "0", "g-other"]), Patterns));
-    }
-
-    [Fact]
-    public void RowsCsiRefusedToDeleteAreNamed()
-    {
-        // ETABS keeps a section an auto-select list still uses, even when the CSV left it out.
-        var submitted = PatternTable(["Dead", "Dead", "1", "g-dead"], ["IT_LIVE", "Live", "0", ""]);
-        var readBack = PatternTable(["Kept", "Dead", "1", "g-kept"], ["IT_LIVE", "Live", "0", "g-new"], ["Dead", "Dead", "1", "g-dead"]);
-        Assert.False(CsiTableExchange.Matches(submitted, readBack, Patterns));
-        Assert.Equal(new[] { 0 }, CsiTableExchange.RetainedRows(submitted, readBack, Patterns));
-    }
-
-    [Fact]
-    public void RetainedRowsNeedEverySubmittedRowPresent()
-    {
-        var submitted = PatternTable(["Dead", "Dead", "1", "g-dead"], ["IT_LIVE", "Live", "0", ""]);
-        Assert.Null(CsiTableExchange.RetainedRows(submitted,
-            PatternTable(["Kept", "Dead", "1", "g-kept"], ["IT_LIVE", "Live", "2", "g-new"], ["Dead", "Dead", "1", "g-dead"]), Patterns));
-        Assert.Null(CsiTableExchange.RetainedRows(submitted, submitted, Patterns));
-    }
-
-    [Fact]
-    public void ExtraRowsAreKeptOnlyWhenIdenticalToARowFromBeforeTheApply()
-    {
-        // SAP2000 keeps a material that is in use and also adds default materials of its own.
-        var before = PatternTable(["C30", "Concrete", "1", "g-c30"], ["Q355", "Steel", "1", "g-q355"]);
-        var submitted = PatternTable(["C30", "Concrete", "1", "g-c30"]);
-        var extra = CsiTableExchange.ExtraRows(before, submitted,
-            PatternTable(["C30", "Concrete", "1", "g-c30"], ["Tendon", "Tendon", "1", "g-new"], ["Q355", "Steel", "1", "g-q355"], ["Q355-1", "Steel", "1", "g-copy"]), Patterns);
-        Assert.Equal(new[] { "Q355" }, extra!.Value.Kept);
-        Assert.Equal(new[] { "Tendon", "Q355-1" }, extra.Value.Added);
-        // A row from before that came back changed was neither kept nor added.
-        Assert.Null(CsiTableExchange.ExtraRows(before, submitted,
-            PatternTable(["C30", "Concrete", "1", "g-c30"], ["Q355", "Steel", "2", "g-q355"]), Patterns));
-        // A submitted row that is missing or changed is never explained by extra rows.
-        Assert.Null(CsiTableExchange.ExtraRows(before, submitted,
-            PatternTable(["C30", "Concrete", "2", "g-c30"], ["Q355", "Steel", "1", "g-q355"]), Patterns));
-    }
-
-    [Fact]
-    public void WithoutAnIdentifierExtraRowsMustLeaveTheSubmittedOrderIntact()
-    {
-        static TableData Points(params string[] names) => new(["Name"], names.Length, names);
-        TableField[] fields = [new("Name", "Name", null, true)];
-        var before = Points("P1", "P2", "P3");
-        var extra = CsiTableExchange.ExtraRows(before, Points("P1", "P3"), Points("P1", "P2", "P3"), fields);
-        Assert.Equal(new[] { "P2" }, extra!.Value.Kept);
-        Assert.Null(CsiTableExchange.ExtraRows(before, Points("P1", "P3"), Points("P3", "P2", "P1"), fields));
-    }
 
     [Fact]
     public void WarningsAreReadFromEtabsAndSap2000ImportLogs()
@@ -191,5 +98,21 @@ public class TableFileTests
     {
         var (count, labels) = CsiTableExchange.RowsLeftOut(current, submitted);
         return (count, string.Join(",", labels));
+    }
+
+    [Fact]
+    public void ARowWhoseGuidIsGoneOrRewrittenIsStillThereUnderItsName()
+    {
+        // ETABS 23.3.2: an agent kept the name of the only row and wrote a GUID of its own. The import was refused for leaving that row out.
+        static TableData Piers(params string[][] rows) => new(["Name", "Color", "GUID"], rows.Length, rows.SelectMany(row => row).ToArray());
+        var current = Piers(["CORE", "Blue", "g-1"], ["WEST", "Red", "g-2"]);
+        Assert.Equal(0, LeftOut(current, Piers(["CORE", "Blue", "g-own"], ["WEST", "Red", ""])).Item1);
+        // A row whose name is gone as well is left out.
+        Assert.Equal((1, "WEST"), LeftOut(current, Piers(["CORE", "Blue", ""], ["EAST", "Red", ""])));
+        // A renamed row keeps its GUID and is no new row that could stand in for another one.
+        Assert.Equal((1, "WEST"), LeftOut(current, Piers(["WEST", "Blue", "g-1"])));
+        // Where names repeat, as the tower of each story does, a name cannot stand in for a row.
+        var stories = Piers(["T1", "Story1", "g-1"], ["T1", "Story2", "g-2"]);
+        Assert.Equal(2, LeftOut(stories, Piers(["T1", "Story3", ""])).Item1);
     }
 }
