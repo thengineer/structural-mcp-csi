@@ -122,6 +122,48 @@ public sealed class ToolErrorTests : IDisposable
         Assert.Equal("invalid_model_file", ToolErrors.Code(Assert.Throws<McpException>(() => ModelFileVersion.Read(text))));
     }
 
+    [Theory]
+    [InlineData("model.edb")]
+    [InlineData(@"models\model.edb")]
+    [InlineData(@"..\model.edb")]
+    [InlineData(@"\models\model.edb")]
+    [InlineData("C:model.edb")]
+    [InlineData("")]
+    [InlineData(" ")]
+    [InlineData(null)]
+    public void APathThatIsNotAbsoluteIsRefused(string? path)
+    {
+        var error = Assert.Throws<McpException>(() => ToolPath.Absolute(path, "model file"));
+        Assert.Equal("invalid_path", ToolErrors.Code(error));
+        Assert.Contains("model file", error.Message);
+        if (!string.IsNullOrWhiteSpace(path)) Assert.Contains($"'{path}' is not an absolute path", error.Message);
+    }
+
+    [Theory]
+    [InlineData(@"C:\models\model.edb", @"C:\models\model.edb")]
+    [InlineData(@"C:\models\old\..\model.edb", @"C:\models\model.edb")]
+    [InlineData("C:/models/model.edb", @"C:\models\model.edb")]
+    [InlineData(@"\\server\share\model.edb", @"\\server\share\model.edb")]
+    public void AnAbsolutePathIsTaken(string path, string expected) => Assert.Equal(expected, ToolPath.Absolute(path, "model file"));
+
+    [Fact]
+    public async Task EveryToolPathMustBeAbsoluteBeforeAnythingIsOpened()
+    {
+        // A relative path would mean the server's own working folder, so even a file that exists there is refused.
+        string here = Path.GetRandomFileName() + ".edb";
+        File.WriteAllText(here, "");
+        try
+        {
+            Assert.Equal("invalid_path", ToolErrors.Code(Assert.Throws<McpException>(() => ModelTools.GetModelVersion(here))));
+            using var sessions = new CsiSessions();
+            var error = await Assert.ThrowsAsync<McpException>(() => sessions.OpenAsync(null, here, OpenMode.ReadOnly, false));
+            Assert.Equal("invalid_path", ToolErrors.Code(error));
+            Assert.Contains($"'{here}' is not an absolute path", error.Message);
+        }
+        finally { File.Delete(here); }
+        Assert.Equal("invalid_path", ToolErrors.Code(Assert.Throws<McpException>(() => WindowCapture.SavePng(0, "window.png"))));
+    }
+
     [Fact]
     public async Task SessionsReportMissingModelsWithoutStartingCsi()
     {
@@ -297,7 +339,7 @@ public sealed class ToolErrorTests : IDisposable
             new StreamClientTransport(toServer.Writer.AsStream(), toClient.Reader.AsStream())))
         {
             string missing = Path.Combine(_folder.FullName, "missing.edb");
-            var result = await client.CallToolAsync("get_model_version", new Dictionary<string, object?> { ["modelPath"] = missing });
+            var result = await client.CallToolAsync("get_model_version", new Dictionary<string, object?> { ["absModelPath"] = missing });
             Assert.True(result.IsError);
             Assert.Contains($"Model file not found: '{missing}'", Assert.IsType<TextContentBlock>(result.Content[0]).Text);
             result = await client.CallToolAsync("boom");

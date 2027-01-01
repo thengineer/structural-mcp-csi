@@ -17,7 +17,7 @@ public sealed class CsiSessions : IDisposable
         Func<ModelOpenPlan, CancellationToken, Task<string>>? confirmUpgrade, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        string source = Path.GetFullPath(modelPath);
+        string source = ToolPath.Absolute(modelPath, "model file");
         var header = ModelFileVersion.Read(source);
         var installed = Installation.Discover().Where(i => File.Exists(i.Executable)).ToArray();
         var plan = ModelOpenPlan.Prepare(source, header, installationId, mode, installed);
@@ -94,9 +94,7 @@ public sealed class CsiSessions : IDisposable
             if (!Enum.IsDefined(units)) throw new McpException("invalid_input: Unknown CSI unit system.");
             if (template is null) throw new McpException("invalid_input: Supply a template with a type.");
             template.CheckProduct(installation.Product);
-            if (!Path.IsPathFullyQualified(modelPath))
-                throw new McpException("invalid_path: Supply the absolute path for the new model.");
-            string path = Path.GetFullPath(modelPath);
+            string path = ToolPath.Absolute(modelPath, "new model file");
             if (!Path.GetExtension(path).Equals(installation.Extension, StringComparison.OrdinalIgnoreCase))
                 throw new McpException($"invalid_path: Expected a {installation.Extension} model path for {installation.Id}.");
             if (Path.Exists(path) || _sessions.Values.Any(s => !s.IsStale && StringComparer.OrdinalIgnoreCase.Equals(s.ModelPath, path)))
@@ -266,7 +264,7 @@ public sealed class CsiSessions : IDisposable
         _sta.InvokeAsync(() =>
         {
             var session = GetLive(sessionId);
-            string path = Path.GetFullPath(modelPath);
+            string path = ToolPath.Absolute(modelPath, "model file");
             var plan = ModelOpenPlan.Prepare(path, ModelFileVersion.Read(path), session.InstallationId, mode, [session.Installation]);
             if (plan.IsUpgrade) throw new McpException("version_mismatch: Switching requires a matching model version. Use open_model for an authorized upgrade.");
             if (_sessions.Values.Any(s => s.Id != sessionId && !s.IsStale && mode != OpenMode.ReadOnly &&

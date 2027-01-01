@@ -87,6 +87,20 @@ public class TableExchangeTests : IDisposable
         return 0;
     }
 
+    [Theory]
+    [InlineData(TableReadMode.Display)]
+    [InlineData(TableReadMode.ForEditing)]
+    public void TablesAreReadAndAppliedOnlyInAnAbsoluteFolder(TableReadMode mode)
+    {
+        string name = Path.GetRandomFileName();
+        string[] keys = ["First"];
+        var error = Assert.Throws<McpException>(() => CsiTableExchange.ReadDatabase(_session, name, keys, mode));
+        Assert.StartsWith($"invalid_path: '{name}' is not an absolute path.", error.Message);
+        Assert.False(Directory.Exists(name));
+        error = Assert.Throws<McpException>(() => CsiTableExchange.ApplyDatabase(_session, name, keys));
+        Assert.StartsWith($"invalid_path: '{name}' is not an absolute path.", error.Message);
+    }
+
     [Fact]
     public void BadSecondCsvStagesNothingAndCorrectedBatchAppliesOnce()
     {

@@ -23,7 +23,7 @@ internal static class WindowCapture
     public static string SavePng(int processId, string pngPath, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        string path = Path.GetFullPath(pngPath);
+        string path = ToolPath.Absolute(pngPath, "PNG file");
         if (!Path.GetExtension(path).Equals(".png", StringComparison.OrdinalIgnoreCase))
             throw new McpException("invalid_path: A screenshot path must end in .png.");
         using var process = Process.GetProcessById(processId);

@@ -1,6 +1,6 @@
 # CSI model versions
 
-Use `get_model_version(modelPath)` to read the product and saved-with release without launching CSI. The header records the last save. Opening and saving in a newer product can make a model unreadable by the older product. SAP2000 27.1 cannot open a model saved in 27.2.
+Use `get_model_version(absModelPath)` to read the product and saved-with release without launching CSI. The header records the last save. Opening and saving in a newer product can make a model unreadable by the older product. SAP2000 27.1 cannot open a model saved in 27.2.
 
 | Product | Native file | Saved-with release |
 | --- | --- | --- |
@@ -11,7 +11,7 @@ Use `get_model_version(modelPath)` to read the product and saved-with release wi
 
 The first field identifies the product. The other numeric field can describe an earlier file format. For example, an ETABS header with `23.30` followed by `23.3.2` was saved in 23.3.2. The extension must agree with the header. Incomplete or unrecognized headers stop the open.
 
-`open_model(modelPath)` reads the header itself. It compares the major, minor and patch numerically and also compares the executable build if the model records that fourth component. `list_installations()` lists the product release and available executable version. An installation ID such as `sap2000-27` alone cannot establish compatibility.
+`open_model(absModelPath)` reads the header itself. It compares the major, minor and patch numerically and also compares the executable build if the model records that fourth component. `list_installations()` lists the product release and available executable version. An installation ID such as `sap2000-27` alone cannot establish compatibility.
 
 - An exact match opens directly in the requested mode. The default mode is `ReadOnly`.
 - If the exact release is unavailable, the server offers the nearest installed newer release of the same product. An explicit `installationId` still goes through the version check. An older installation cannot open a newer model.
