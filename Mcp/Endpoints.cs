@@ -10,13 +10,13 @@ namespace CsiMcp;
 public sealed class NewModelTools(CsiSessions sessions)
 {
     [McpServerTool(Name = "new_blank_model", Destructive = false),
-     Description("Blank model -> ReadWrite sessionId. Saved immediately.")]
-    public Task<Guid> NewBlankModelAsync(string installationId, string absModelPath, Units units = Units.N_m_C,
+     Description("Blank model -> ReadWrite sessionId + units. Saved immediately.")]
+    public Task<OpenedModel> NewBlankModelAsync(string installationId, string absModelPath, Units units = Units.N_m_C,
         bool visible = false, CancellationToken cancellationToken = default) => sessions.CreateAsync(installationId, absModelPath, new BlankTemplate(), units.ToCsi(), visible, cancellationToken);
 
     [McpServerTool(Name = "new_model_from_template", Destructive = false),
-     Description("New model -> ReadWrite sessionId. SAP2000: beam, frame2D, frame3D, wall, solidBlock. ETABS: gridOnly, steelDeck. Both: blank. Lengths in units.")]
-    public Task<Guid> NewModelFromTemplateAsync(string installationId, string absModelPath,
+     Description("New model -> ReadWrite sessionId + units. SAP2000: beam, frame2D, frame3D, wall, solidBlock. ETABS: gridOnly, steelDeck. Both: blank. Lengths in units.")]
+    public Task<OpenedModel> NewModelFromTemplateAsync(string installationId, string absModelPath,
         [Description("type + fields. beam: spans, spanLength; opt beam. frame2D: frameType PortalFrame|ConcentricBraced|EccentricBraced, stories, storyHeight, bays, bayWidth; opt beam, column, brace. frame3D: frameType OpenFrame|PerimeterFrame|BeamSlab|FlatPlate, stories, storyHeight, baysX/Y, bayWidthX/Y; opt beam, column, area, divisionsX/Y=4 (BeamSlab/FlatPlate only). wall: divisionsX/Z, divisionWidthX/Z; opt area. solidBlock: widthX/Y, height; opt solid, divisionsX/Y/Z=5/8/10. gridOnly|steelDeck: stories, typicalStoryHeight, bottomStoryHeight, gridLinesX/Y (incl. end lines), spacingX/Y. SAP2000 opt: restraint=true, sections=Default.")]
         TemplateArguments template, Units units = Units.N_m_C, bool visible = false, CancellationToken cancellationToken = default) =>
         sessions.CreateAsync(installationId, absModelPath, ModelTemplate.From(template), units.ToCsi(), visible, cancellationToken);
@@ -39,13 +39,13 @@ public sealed class ModelTools(CsiSessions sessions)
     public static ModelFileVersion GetModelVersion(string absModelPath) => ModelFileVersion.Read(ToolPath.Absolute(absModelPath, "model file"));
 
     [McpServerTool(Name = "open_model"),
-     Description("Open .sdb/.edb/.fdb -> sessionId. Auto-picks saved-with release. Newer release needed = upgrade: ask user, then set upgrade. ReadWrite saves on close. ReadOnlyWithAnalysis: solver may save. Rules: csi://knowledge/model-versions.")]
-    public Task<Guid> OpenModelAsync(string absModelPath, McpServer server, string? installationId = null,
-        OpenMode mode = OpenMode.ReadOnly, bool visible = false,
+     Description("Open .sdb/.edb/.fdb in the given units -> sessionId + units. Auto-picks saved-with release. Newer release needed = upgrade: ask user, then set upgrade. ReadWrite saves on close. ReadOnlyWithAnalysis: solver may save. Rules: csi://knowledge/model-versions.")]
+    public Task<OpenedModel> OpenModelAsync(string absModelPath, McpServer server, string? installationId = null,
+        OpenMode mode = OpenMode.ReadOnly, bool visible = false, Units units = Units.N_m_C,
         [Description("Only if user agreed. copy: save upgrade to new file. inPlace: overwrite original (ReadWrite).")] UpgradeChoice upgrade = UpgradeChoice.None,
         [Description("Absolute new path for upgrade=copy. Default: <name>-<product>-<release> beside original.")] string? upgradeCopyPath = null,
         CancellationToken cancellationToken = default) =>
-        sessions.OpenAsync(installationId, absModelPath, mode, visible,
+        sessions.OpenAsync(installationId, absModelPath, mode, visible, units.ToCsi(),
             (plan, token) => UpgradeConfirmation.RequestAsync(server, plan, upgrade, upgradeCopyPath, token), cancellationToken);
 
     [McpServerTool(Name = "run_analysis"), Description("Run analysis -> return code, case statuses + run flags, solver log completion + warnings/errors (check even on success). Outcome Incomplete = unfinishedCases did not finish, session stays usable. cases: run only these (names or * wildcard; model's run flags restored after); omitted or [] = cases flagged in model, flags untouched. Needs ReadOnlyWithAnalysis or ReadWrite.")]
@@ -56,9 +56,9 @@ public sealed class ModelTools(CsiSessions sessions)
     public Task<AnalysisRunResult> RefreshAnalysisAsync(Guid sessionId, CancellationToken cancellationToken = default) =>
         sessions.RefreshAnalysisAsync(sessionId, cancellationToken);
 
-    [McpServerTool(Name = "switch_model"), Description("Open another model in same CSI instance, same sessionId. saveChanges explicit: true = save old ReadWrite model, false = discard unsaved changes (prior saves stay). Upgrades -> open_model. Resets exports + analysis state.")]
-    public Task<Guid> SwitchModelAsync(Guid sessionId, string absModelPath, OpenMode mode, bool saveChanges, CancellationToken cancellationToken = default) =>
-        sessions.SwitchAsync(sessionId, absModelPath, mode, saveChanges, cancellationToken);
+    [McpServerTool(Name = "switch_model"), Description("Open another model in same CSI instance -> same sessionId + units. saveChanges explicit: true = save old ReadWrite model, false = discard unsaved changes (prior saves stay). Upgrades -> open_model. Resets exports + analysis state.")]
+    public Task<OpenedModel> SwitchModelAsync(Guid sessionId, string absModelPath, OpenMode mode, bool saveChanges, Units units = Units.N_m_C, CancellationToken cancellationToken = default) =>
+        sessions.SwitchAsync(sessionId, absModelPath, mode, saveChanges, units.ToCsi(), cancellationToken);
 
     [McpServerTool(Name = "set_present_units", Destructive = false), Description("Set API present units (not GUI display); pick for precision before table export/edit. Invalidates ForEditing exports -> re-export before apply.")]
     public Task<ModelUnits> SetPresentUnitsAsync(Guid sessionId, Units units, CancellationToken cancellationToken = default) =>

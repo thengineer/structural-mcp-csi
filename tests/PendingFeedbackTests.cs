@@ -217,7 +217,11 @@ public class PendingFeedbackTests
             model.Setup(m => m.GetModelFilename(true)).Returns(() => active);
             model.Setup(m => m.GetVersion(ref It.Ref<string>.IsAny, ref It.Ref<double>.IsAny))
                 .Returns((VersionRead)((ref string text, ref double number) => { text = "27.1.0"; return 0; }));
-            file.Setup(f => f.OpenFile(target)).Callback(() => active = target).Returns(0);
+            // SAP2000 takes the units the model was saved with when it opens it.
+            var present = eUnits.kN_m_C;
+            file.Setup(f => f.OpenFile(target)).Callback(() => { active = target; present = eUnits.kip_in_F; }).Returns(0);
+            model.Setup(m => m.SetPresentUnits(It.IsAny<eUnits>())).Callback<eUnits>(units => present = units).Returns(0);
+            model.Setup(m => m.GetPresentUnits()).Returns(() => present);
             var installation = new Installation("sap2000-27", "", "SAP2000", ".sdb", new Version(27, 1, 0));
             var session = new CsiSession(app.Object, installation, source, OpenMode.ReadWrite, 0);
             var id = session.Id;
@@ -225,6 +229,7 @@ public class PendingFeedbackTests
             session.MarkModified();
             var plan = ModelOpenPlan.Prepare(target, ModelFileVersion.Read(target), installation.Id, OpenMode.ReadOnly, [installation]);
             session.SwitchModel(target, OpenMode.ReadOnly, save, plan);
+            Assert.Equal(eUnits.N_m_C, present);
             Assert.Equal(id, session.Id);
             Assert.Equal(target, session.ModelPath);
             Assert.Equal(OpenMode.ReadOnly, session.Mode);

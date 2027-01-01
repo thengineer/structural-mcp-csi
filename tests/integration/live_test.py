@@ -32,6 +32,8 @@ PROFILES = {
         "template": {"type": "frame2D", "frameType": "PortalFrame", "stories": 1, "storyHeight": 3.5,
                      "bays": 1, "bayWidth": 6},
         "frame_table": "Connectivity - Frame",
+        # Holds the template's story height of 3.5 m as a coordinate.
+        "height_table": "Joint Coordinates",
         "material_table": "Material Properties 01 - General",
         "section_table": "Frame Section Assignments",
         # SAP2000 27 misreports added objects in a hidden 2D template that has never been shown
@@ -56,6 +58,7 @@ PROFILES = {
         "template": {"type": "steelDeck", "stories": 2, "typicalStoryHeight": 3.5, "bottomStoryHeight": 4,
                      "gridLinesX": 3, "gridLinesY": 3, "spacingX": 6, "spacingY": 6},
         "frame_table": "Beam Object Connectivity",
+        "height_table": "Story Definitions",
         "material_table": "Material Properties - General",
         "section_table": "Frame Assignments - Section Properties",
         # Clear of the template's own beams: ETABS refuses a frame that duplicates one.
@@ -184,8 +187,13 @@ class Scenario:
     def model(self, stem):
         return str(self.folder / f"{stem}{self.profile['extension']}")
 
-    def opened(self, session_id):
+    def opened(self, result, units=None):
+        """Takes the result of a tool that opens or creates a model: the session ID and the units in effect."""
+        check(isinstance(result, dict) and set(result) == {"sessionId", "units"}, f"Expected a session ID with units, got {result!r}")
+        session_id, now = result["sessionId"], result["units"]
         check(isinstance(session_id, str) and len(session_id) == 36, f"Expected a session ID, got {session_id!r}")
+        check(set(now) == {"force", "length", "temperature"} and all(now.values()), f"Units incomplete: {now}")
+        check(units is None or (now["force"], now["length"], now["temperature"]) == units, f"Expected {units}, got {now}")
         self.sessions.add(session_id)
         return session_id
 
@@ -236,10 +244,18 @@ def same_release(saved, installed):
 
 # ---------------------------------------------------------------------------- scenarios
 
+def near(text, number):
+    """True if a table cell holds this number to three digits."""
+    try:
+        return abs(float(text) - number) < 1e-3 * abs(number)
+    except (TypeError, ValueError):
+        return False
+
+
 def lifecycle(s):
     """Create, set units, save, read the header, switch models in one instance, reopen."""
     first, second = s.model("first"), s.model("second")
-    session = s.opened(s.call("new_blank_model", installationId=s.id, absModelPath=first, units="kN_m_C"))
+    session = s.opened(s.call("new_blank_model", installationId=s.id, absModelPath=first, units="kN_m_C"), units=("kN", "m", "C"))
     info = s.call("model_info", sessionId=session)
     check(info["product"] == s.product and info["installationId"] == s.id, f"Wrong product: {info}")
     check(info["mode"] == "ReadWrite" and not info["isLocked"], f"New model not editable: {info}")
@@ -254,17 +270,34 @@ def lifecycle(s):
     check(same_release(header["savedWithVersion"], s.installation["productVersion"]),
           f"Saved with {header['savedWithVersion']}, expected {s.installation['productVersion']}")
 
-    session = s.opened(s.call("new_blank_model", installationId=s.id, absModelPath=second))
-    switched = s.call("switch_model", sessionId=session, absModelPath=first, mode="ReadOnly", saveChanges=True)
-    check(switched == session, "switch_model did not keep the session ID")
+    # Without units a new model is in N, m, C.
+    session = s.opened(s.call("new_blank_model", installationId=s.id, absModelPath=second), units=("N", "m", "C"))
+    # The first model was saved in kip, ft, F.
+    switched = s.call("switch_model", sessionId=session, absModelPath=first, mode="ReadOnly", saveChanges=True, units="kN_m_C")
+    check(s.opened(switched, units=("kN", "m", "C")) == session, "switch_model did not keep the session ID")
     info = s.call("model_info", sessionId=session)
     check(os.path.samefile(info["modelPath"], first) and info["mode"] == "ReadOnly", f"Switch went wrong: {info}")
+    check(switched["units"] == info["units"], f"switch_model named {switched['units']}, model_info {info['units']}")
     s.close(session)
 
-    session = s.opened(s.call("open_model", absModelPath=second, mode="ReadWrite"))
+    opened = s.call("open_model", absModelPath=second, mode="ReadWrite")
+    session = s.opened(opened, units=("N", "m", "C"))
     info = s.call("model_info", sessionId=session)
     check(info["installationId"] == s.id, f"open_model chose {info['installationId']}, expected {s.id}")
+    check(opened["units"] == info["units"], f"open_model named {opened['units']}, model_info {info['units']}")
     s.close(session, saveChanges=False)
+
+    # A model opens in the units asked for, and in N, m, C without them, whatever it was saved in (CSI-032).
+    third = s.model("third")
+    s.close(s.new_template_model("third"))
+    for units, expected, height in (("kN_m_C", ("kN", "m", "C"), 3.5), (None, ("N", "m", "C"), 3.5), ("kip_in_F", ("kip", "inch", "F"), 137.795)):
+        opened = s.call("open_model", absModelPath=third, **({"units": units} if units else {}))
+        session = s.opened(opened, units=expected)
+        info = s.call("model_info", sessionId=session)
+        check(opened["units"] == info["units"], f"open_model named {opened['units']}, model_info {info['units']}")
+        _, _, rows = s.read_table(session, s.profile["height_table"])
+        check(any(near(value, height) for row in rows for value in row.values()), f"No {height} in {s.profile['height_table']} of a model opened in {expected}")
+        s.close(session)
 
 
 def geometry_is_visible_to_tables(s):
