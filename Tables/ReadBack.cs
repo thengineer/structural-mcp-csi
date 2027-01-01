@@ -49,23 +49,31 @@ internal static partial class ReadBack
             var before = open.Mismatches.Select(c => (c.Row, c.Field, c.ReadBack)).ToHashSet();
             var now = Mismatches.Select(c => (c.Row, c.Field, c.ReadBack)).ToHashSet();
             var stillOpen = original.Mismatches.Where(c => before.Contains((c.Row, c.Field, c.ReadBack)) && !now.Contains((c.Row, c.Field, c.ReadBack))).ToArray();
+            // A row that held a changed value and is gone now was worked around, not corrected: the user sees what became of it.
+            var gone = open.Mismatches.Concat(open.RowGone).Where(c => original.MissingRows.Contains(c.Row)).DistinctBy(c => (c.Row, c.Field)).ToArray();
             return this with
             {
                 Mismatches = [.. Mismatches, .. stillOpen],
+                RowGone = gone,
                 // A correction CSI ignored leaves the open value in place. It is listed once, as what it is: still open.
                 NotApplied = [.. NotApplied.Where(c => !stillOpen.Any(o => (o.Row, o.Field) == (c.Row, c.Field)))],
-                MissingRows = [.. MissingRows.Union(original.MissingRows.Intersect(open.MissingRows))],
+                MissingRows = [.. MissingRows.Union(original.MissingRows.Intersect(open.MissingRows)).Where(row => !gone.Any(c => c.Row == row))],
                 ReorderedRecords = [.. ReorderedRecords.Union(original.ReorderedRecords.Intersect(open.ReorderedRecords))]
             };
         }
+
+        /// <summary>Values CSI had changed in rows that are no longer in the model. Each one as it was found: submitted, and what CSI stored.</summary>
+        internal CellDifference[] RowGone { get; init; } = [];
 
         /// <summary>New rows CSI said it skipped. The model is as before for them, so they are reported and need no approval.</summary>
         internal string[] NotAddedRows { get; init; } = [];
 
         /// <summary>CSI changed or lost something, which the user has to approve.</summary>
-        internal bool NeedsApproval => Mismatches.Length > 0 || MissingRows.Length > 0 || ReorderedRecords.Length > 0;
+        internal bool NeedsApproval => SubmittedDiffers || RowGone.Length > 0;
+        /// <summary>The model does not hold what this import submitted.</summary>
+        internal bool SubmittedDiffers => Mismatches.Length > 0 || MissingRows.Length > 0 || ReorderedRecords.Length > 0;
         /// <summary>Every submitted row is in the model with its values. CSI may have kept or added other rows.</summary>
-        internal bool SubmittedRowsPresent => !NeedsApproval && NotAddedRows.Length == 0;
+        internal bool SubmittedRowsPresent => !SubmittedDiffers && NotAddedRows.Length == 0;
         internal bool Verified => SubmittedRowsPresent && KeptRows.Length == 0 && AddedRows.Length == 0 && NotApplied.Length == 0;
     }
 

@@ -343,7 +343,11 @@ public sealed class CsiSessions : IDisposable
     /// <summary>How long close_model waits for the program to end. A normal exit takes 1 to 2 seconds.</summary>
     internal static readonly TimeSpan ExitWait = TimeSpan.FromSeconds(15);
 
-    public async Task<CloseResult> CloseAsync(Guid sessionId, bool? saveChanges = null, CancellationToken cancellationToken = default)
+    public Task<CloseResult> CloseAsync(Guid sessionId, bool? saveChanges = null, CancellationToken cancellationToken = default) =>
+        CloseAsync(sessionId, saveChanges, null, cancellationToken);
+
+    /// <param name="askedAbout">What the user was asked to approve when they chose to close the model without saving.</param>
+    internal async Task<CloseResult> CloseAsync(Guid sessionId, bool? saveChanges, OpenDifferences? askedAbout, CancellationToken cancellationToken)
     {
         var (session, saved, alreadyExited) = await _sta.InvokeAsync(() =>
         {
@@ -352,7 +356,7 @@ public sealed class CsiSessions : IDisposable
             if (!stale)
             {
                 saved = saveChanges ?? session.Mode == OpenMode.ReadWrite;
-                try { session.Close(saveChanges); }
+                try { session.Close(saveChanges, closedByUser: askedAbout is not null && ReferenceEquals(askedAbout, session.ToApprove())); }
                 catch { RecordState(session); throw; }
                 RecordClosed(session.Mode, saved);
             }

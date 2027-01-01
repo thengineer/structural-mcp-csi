@@ -69,6 +69,8 @@ internal sealed class CsiSession(cOAPI application, Installation installation, s
         CheckModelPath();
         if (saveChanges && Mode != OpenMode.ReadWrite) throw new McpException("read_only_session: Explicit save requires ReadWrite.");
         if (saveChanges) RequireSavable();
+        // Switching away closes the model, which is the user's to do while it waits for their approval.
+        if (Integrity == ModelIntegrity.NeedsApproval) RequireApproved();
         using var launch = new LaunchTrace($"{ToolCall.Current?.Tool} {InstallationId} '{ModelPath}' to '{path}' {mode}, session {Id}");
         launch.Step("check_version", "version_check_failed", "Read running CSI version", () =>
         {
@@ -143,7 +145,7 @@ internal sealed class CsiSession(cOAPI application, Installation installation, s
         _lastAnalysis = null;
         Open = open;
         Integrity = ModelIntegrity.NeedsApproval;
-        IntegrityDetail = $"{Product} changed values in {string.Join(", ", open.Tables.Select(t => $"'{t.Key}'"))} that the user has not approved. See '{open.LogPath}'.";
+        IntegrityDetail = $"This model is waiting for the user's approval: {Product} did not accept values in {string.Join(", ", open.Tables.Select(t => $"'{t.Key}'"))}. See '{open.LogPath}'.";
     }
 
     /// <summary>What the user can approve: open differences, or saving a model whose state is unknown. Null when there is nothing.</summary>
@@ -163,17 +165,17 @@ internal sealed class CsiSession(cOAPI application, Installation installation, s
         Integrity = ModelIntegrity.Modified;
         IntegrityDetail = null;
         if (approved.LogPath is { } log)
-            Cleanup.TryReport(() => File.AppendAllText(log, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {how}:{Environment.NewLine}{approved.Question}{Environment.NewLine}"), "Could not log the approval");
+            Cleanup.TryReport(() => File.AppendAllText(log, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {how}:{Environment.NewLine}{approved.Details}{Environment.NewLine}"), "Could not log the approval");
         return true;
     }
 
-    /// <param name="correcting">Tables the call works on: those with open differences may be corrected.</param>
-    internal void RequireApproved(string[]? correcting = null)
+    /// <summary>Refuses what has to wait for the user: everything but table edits, which stay open so that a solution can be finished first.</summary>
+    internal void RequireApproved()
     {
         RequireKnownIntegrity();
-        if (Integrity != ModelIntegrity.NeedsApproval || correcting is not null && correcting.All(key => Open!.Tables.Any(t => t.Key == key))) return;
-        throw new McpException($"approval_required: {IntegrityDetail} Call approve_changes, which asks the user. Alternatives: correct the same tables with read_database (ForEditing) and apply_database, " +
-            "or ask the user before close_model with saveChanges=false, which also discards all other unsaved changes.");
+        if (Integrity != ModelIntegrity.NeedsApproval) return;
+        throw new McpException($"approval_required: {IntegrityDetail} Until then saving, analysis, design, closing and every edit other than a table edit are refused. " +
+            "Fix the value through the tables (read_database ForEditing, then apply_database), or call approve_changes with one sentence on what you did: it asks the user.");
     }
 
     // Saving and reopening would otherwise turn an unapproved change into a clean model.
@@ -222,10 +224,12 @@ internal sealed class CsiSession(cOAPI application, Installation installation, s
         throw new McpException($"model_path_mismatch: Session {Id} expected '{ModelPath}', but CSI reports '{actual}'.");
     }
 
-    public void RequireEditAccess(string[]? correcting = null)
+    /// <param name="tables">A table edit, which stays possible while the model waits for the user's approval.</param>
+    public void RequireEditAccess(bool tables = false)
     {
         if (Mode != OpenMode.ReadWrite) throw new McpException($"read_only_session: This operation requires ReadWrite. This session is {Mode}.");
-        RequireApproved(correcting);
+        if (tables) RequireKnownIntegrity();
+        else RequireApproved();
     }
 
     public void RememberExport(EditSnapshot snapshot) => _exports[snapshot.CsvPath] = snapshot;
@@ -513,10 +517,14 @@ internal sealed class CsiSession(cOAPI application, Installation installation, s
         }
     }
 
-    public void Close(bool? saveChanges = null)
+    /// <param name="closedByUser">The user chose to close the model without saving when asked to approve.</param>
+    public void Close(bool? saveChanges = null, bool closedByUser = false)
     {
         if (saveChanges == true && Mode != OpenMode.ReadWrite)
             throw new McpException("read_only_session: Explicit save requires a ReadWrite session.");
+        // Closing without saving would drop what the user is asked about, so only they can do it.
+        if (Integrity == ModelIntegrity.NeedsApproval && !closedByUser)
+            throw new McpException($"approval_required: Not closed. {IntegrityDetail} Only the user can close this model: call approve_changes, which also offers them to close it without saving.");
         if (Integrity == ModelIntegrity.Uncertain && saveChanges is null && Mode == OpenMode.ReadWrite)
             throw new McpException($"needs_recovery: Automatic save blocked: {IntegrityDetail} Inspect the model and let the user decide between approve_changes with saveChanges true, and saveChanges false.");
         bool save = saveChanges ?? Mode == OpenMode.ReadWrite;

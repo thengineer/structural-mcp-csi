@@ -18,6 +18,7 @@ public class TableExchangeTests : IDisposable
     private readonly Dictionary<string, string> _live = new() { ["First"] = "A,1", ["Second"] = "B" };
     private readonly Dictionary<string, string> _staged = [];
     private readonly Mock<cSapModel> _model = new();
+    private readonly Mock<cOAPI> _app = new();
     private readonly CsiSession _session;
     private int _applies;
     private bool _partialApply;
@@ -29,11 +30,10 @@ public class TableExchangeTests : IDisposable
 
     public TableExchangeTests()
     {
-        var app = new Mock<cOAPI>();
         var db = new Mock<cDatabaseTables>();
-        app.SetupGet(a => a.SapModel).Returns(_model.Object);
+        _app.SetupGet(a => a.SapModel).Returns(_model.Object);
         _model.SetupGet(m => m.DatabaseTables).Returns(db.Object);
-        _session = new(app.Object, new("test", "", "", ""), "", OpenMode.ReadWrite, 0);
+        _session = new(_app.Object, new("test", "", "", ""), "", OpenMode.ReadWrite, 0);
 
         db.Setup(d => d.GetAllTables(ref It.Ref<int>.IsAny, ref It.Ref<string[]>.IsAny, ref It.Ref<string[]>.IsAny,
             ref It.Ref<int[]>.IsAny, ref It.Ref<bool[]>.IsAny)).Returns((ListTables)List);
@@ -196,14 +196,24 @@ public class TableExchangeTests : IDisposable
         Assert.Contains("[kip/in]: 2.5 → 2500 (", result.Approval.Message);
         Assert.Contains("unit conversion", result.Approval.Message);
         // The import result asks nobody yet: the agent corrects what it can, and approve_changes asks the user.
-        Assert.StartsWith("The model is on hold", result.Approval.Message);
-        Assert.Contains("call approve_changes: it asks the user", result.Approval.Message);
+        Assert.StartsWith("The model now waits for the user's approval", result.Approval.Message);
+        Assert.Contains("call approve_changes with one sentence on what you did: it asks the user", result.Approval.Message);
         Assert.DoesNotContain("Keep these values?", result.Approval.Message);
         Assert.False(_session.ToApprove()!.AskedInChat);
-        // Nothing that changes or saves the model goes through, above all not saving it and opening it again.
+        // Nothing that saves, analyzes or closes the model goes through, above all not saving it and opening it again, and not dropping it.
         foreach (Action refused in new Action[] { () => _session.RequireEditAccess(), () => _session.RunAnalysis(), () => _session.Save(), () => _session.Close(true),
-            () => _session.Close(), () => CsiTableExchange.ReadDatabase(_session, _folder.FullName, ["Second"], TableReadMode.ForEditing) })
+            () => _session.Close(), () => _session.Close(false) })
             Assert.StartsWith("approval_required", Assert.Throws<McpException>(refused).Message);
+
+        // Every table stays open for edits, so that a solution can be finished before the user is asked. The user sees which tables it touched.
+        var other = CsiTableExchange.ReadDatabase(_session, _folder.FullName, ["Second"], TableReadMode.ForEditing);
+        File.WriteAllText(other[0].CsvPath, "Name\r\nC\r\n");
+        var elsewhere = CsiTableExchange.ApplyDatabase(_session, _folder.FullName, ["Second"]);
+        Assert.Equal(["Second"], elsewhere.VerifiedTableKeys);
+        Assert.Equal(ModelIntegrity.NeedsApproval, _session.Integrity);
+        string[] text = _session.ToApprove()!.Text(AssistantName.Unknown, "Done.").Split('\n');
+        Assert.Equal("\"First\", 2.5, \"Name\" [kip/in]: 2.5 --> 2500 --> 2500 (AI assistant-->-->current)", text[1]);
+        Assert.Equal(["Also changed since then:", "* \"Second\" (1 row)"], text[^2..]);
 
         // Importing the wrong value again verifies in itself, but does not settle it.
         CsiTableExchange.ReadDatabase(_session, _folder.FullName, keys, TableReadMode.ForEditing);
@@ -226,6 +236,37 @@ public class TableExchangeTests : IDisposable
         Assert.Equal(ModelIntegrity.Modified, _session.Integrity);
         Assert.Null(_session.IntegrityDetail);
         Assert.Null(_session.Open);
+    }
+
+    [Fact]
+    public void ARowThatIsRemovedInPlaceOfACorrectionStillNeedsTheUser()
+    {
+        _live["First"] = "2.5\r\n7";
+        _units = "kip/in";
+        CsiTableExchange.ReadDatabase(_session, _folder.FullName, ["First"], TableReadMode.ForEditing);
+        _afterApply = () => _live["First"] = "2500\r\n7";
+        Assert.Equal("open", CsiTableExchange.ApplyDatabase(_session, _folder.FullName, ["First"]).Approval!.Status);
+        _afterApply = null;
+        var export = CsiTableExchange.ReadDatabase(_session, _folder.FullName, ["First"], TableReadMode.ForEditing);
+        File.WriteAllText(export[0].CsvPath, "Name\r\n7\r\n");
+        var removed = CsiTableExchange.ApplyDatabase(_session, _folder.FullName, ["First"], deleteMissingRows: true);
+        // The import itself is as submitted. What the program did to the row that is gone is still the user's to see.
+        Assert.Equal(["First"], removed.VerifiedTableKeys);
+        Assert.Null(removed.Mismatches);
+        Assert.Equal("open", removed.Approval!.Status);
+        Assert.Equal(ModelIntegrity.NeedsApproval, _session.Integrity);
+        Assert.Contains("\"First\", 2.5, \"Name\" [kip/in]: 2.5 --> 2500 --> row removed (AI assistant-->-->current)", _session.ToApprove()!.Text(AssistantName.Unknown, "Done."));
+        Assert.StartsWith("approval_required", Assert.Throws<McpException>(() => _session.Close(false)).Message);
+    }
+
+    [Fact]
+    public void OnlyTheUserClosesAModelThatWaitsForTheirApproval()
+    {
+        ApplyWithUnitError();
+        Assert.Contains("Only the user can close this model", Assert.Throws<McpException>(() => _session.Close(false)).Message);
+        _app.Verify(a => a.ApplicationExit(It.IsAny<bool>()), Times.Never());
+        // Past the approval, closing goes on to its usual checks. This test double has no model file.
+        Assert.StartsWith("model_path_mismatch", Assert.Throws<McpException>(() => _session.Close(false, closedByUser: true)).Message);
     }
 
     [Fact]
@@ -269,7 +310,7 @@ public class TableExchangeTests : IDisposable
         _session.MarkUncertain("The import was interrupted.");
         Assert.StartsWith("approval_required", Assert.Throws<McpException>(() => _session.Close(true)).Message);
         var question = _session.ToApprove()!;
-        Assert.Contains("The import was interrupted.", question.Question);
+        Assert.Contains("The import was interrupted.", question.SaveQuestion);
         Assert.True(_session.Approve(question, "yes"));
         // Approving the save does not make the state known.
         Assert.StartsWith("needs_recovery", Assert.Throws<McpException>(() => _session.RequireEditAccess()).Message);

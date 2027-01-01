@@ -530,26 +530,38 @@ def integrity(s, session):
     return next(i for i in s.server.tool("list_sessions") if i["sessionId"] == session)["integrity"]
 
 
-def approve(s, session, result):
-    """Answer the question as a user would in the chat: this test client shows no forms."""
+WAITS = "The model now waits for the user's approval"
+OPTIONS = "Your decision: Do something else / Approve / Close the model without saving"
+
+
+def user_text(asked):
+    """What the user is shown of an approve_changes result: the text between the instructions to the agent and the options."""
+    message = asked["message"]
+    check(asked["status"] == "open" and message.endswith("\n\n" + OPTIONS), f"No question in {asked}")
+    return message[message.index("\n\n") + 2:-len(OPTIONS) - 2]
+
+
+def approve(s, session, result, note="Kept what the program stored."):
+    """Answer as a user would in the chat: this test client shows no forms."""
     message = result.get("approval", {}).get("message", "")
     # The import asks nobody. It says what is open and that approve_changes asks the user.
-    check(result.get("approval", {}).get("status") == "open" and message.startswith("The model is on hold") and "Keep these values?" not in message,
-          f"Import result: {result}")
-    # A yes before the question was shown to anyone approves nothing.
-    asked = s.call("approve_changes", sessionId=session, userApproved=True)
-    check(asked["status"] == "open" and "Keep these values?" in asked["message"] and integrity(s, session) == "NeedsApproval", f"Question: {asked}")
-    answer = s.call("approve_changes", sessionId=session, userApproved=True)
+    check(result.get("approval", {}).get("status") == "open" and message.startswith(WAITS), f"Import result: {result}")
+    # An answer before the text was shown to anyone approves nothing.
+    asked = s.call("approve_changes", sessionId=session, note=note, userAnswer="Approve")
+    text = user_text(asked)
+    check(integrity(s, session) == "NeedsApproval", f"Approved without a question: {asked}")
+    answer = s.call("approve_changes", sessionId=session, userAnswer="Approve")
     check(answer["status"] == "approved" and integrity(s, session) == "Modified", f"Approval: {answer}")
+    return text
 
 
-def on_hold(s, session):
-    """Neither saving on close nor going on works around an open difference."""
-    check(integrity(s, session) == "NeedsApproval", "The model is not on hold")
-    for tool, arguments in (("close_model", {"saveChanges": True}), ("run_analysis", {})):
+def waiting(s, session):
+    """Neither saving, closing nor going on works around a model that waits for the user's approval."""
+    check(integrity(s, session) == "NeedsApproval", "The model does not wait for approval")
+    for tool, arguments in (("close_model", {"saveChanges": True}), ("close_model", {"saveChanges": False}), ("run_analysis", {})):
         try:
             s.call(tool, sessionId=session, **arguments)
-            raise CheckFailed(f"{tool} ran without approval")
+            raise CheckFailed(f"{tool} {arguments} ran without approval")
         except ToolError as error:
             check("approval_required" in str(error), f"{tool}: {error}")
 
@@ -559,7 +571,7 @@ def ignored(s, session, result, table, field):
     cells = [c for t in result.get("editsNotApplied") or [] if t["tableKey"] == table for c in t["cells"]]
     check([c["field"] for c in cells] == [field] and "the old value stays" in cells[0]["note"], f"Ignored edit not reported: {result}")
     check(table in result["unverifiedTableKeys"] and not result.get("mismatches") and not result.get("approval"), f"Ignored edit: {result}")
-    check(integrity(s, session) == "Modified", f"An ignored edit put the model on hold: {integrity(s, session)}")
+    check(integrity(s, session) == "Modified", f"An ignored edit made the model wait for approval: {integrity(s, session)}")
     print(f"      ignored edit: {field} {cells[0]['submitted']} -> {cells[0]['readBack']}")
 
 
@@ -672,12 +684,12 @@ def ordinary_edits_verify(s):
         control = "Program Control"
         result = edit_table(s, session, control, lambda rows: rows[0].update(StlFrmCode="EN 1993-1-1-2005"))
         ignored(s, session, result, control, "StlFrmCode")
-        # Another name it knows, but stores under its own. That is a value nobody submitted, so the model is on hold.
+        # Another name it knows, but stores under its own. That is a value nobody submitted, so the model waits for approval.
         result = edit_table(s, session, control, lambda rows: rows[0].update(StlFrmCode="Eurocode 3-2005"))
         cells = [c for t in result.get("mismatches") or [] for c in t["cells"]]
         check([c["field"] for c in cells] == ["StlFrmCode"] and "it stored another one" in cells[0]["note"], f"Other code name not flagged: {result}")
-        check(result["approval"]["status"] == "open" and result["approval"]["message"].startswith("The model is on hold"), f"Import result: {result}")
-        on_hold(s, session)
+        check(result["approval"]["status"] == "open" and result["approval"]["message"].startswith(WAITS), f"Import result: {result}")
+        waiting(s, session)
         # The assistant corrects its own slip with the name ETABS uses. Nobody has to be asked.
         stored = cells[0]["readBack"]
         result = edit_table(s, session, control, lambda rows: rows[0].update(StlFrmCode=stored))
@@ -692,12 +704,76 @@ def ordinary_edits_verify(s):
         result = edit_table(s, session, "Material Properties 03b - Concrete Data", lambda rows: rows[0].update(eFc="5.5"))
         cells = [c for t in result.get("mismatches") or [] for c in t["cells"]]
         check([c["field"] for c in cells] == ["eFc"] and "it stored another one" in cells[0]["note"], f"Replaced strength not flagged: {result}")
-        on_hold(s, session)
+        waiting(s, session)
         approve(s, session, result)
         # From then on it ignores the edit: its value stays. Nothing in the model changed, so nothing is asked.
         concrete = "Material Properties 03b - Concrete Data"
         ignored(s, session, edit_table(s, session, concrete, lambda rows: rows[0].update(eFc="6.5")), concrete, "eFc")
     s.close(session, saveChanges=False)
+
+
+def approval_by_the_user(s):
+    """A value the program did not accept waits for the user: tables stay open, and only the user approves or closes the model."""
+    etabs = s.product == "ETABS"
+    # SAP2000 stores "true" in a Yes/No field as No. Its eFc defect is no use here: it takes the value in a model just opened.
+    table, field, value = ("Program Control", "StlFrmCode", "Eurocode 3-2005") if etabs else ("Groups 1 - Definitions", "Selection", "true")
+    model = s.model("approval")
+
+    def set_value(rows):
+        if etabs:
+            rows[0].update({field: value})
+            return rows
+        return rows + [{"GroupName": "IT_G", field: value}]
+
+    def changed_by_the_program(session):
+        result = edit_table(s, session, table, set_value)
+        cells = [c for t in result.get("mismatches") or [] for c in t["cells"]]
+        check([c["field"] for c in cells] == [field] and result["approval"]["message"].startswith(WAITS), f"Not flagged: {result}")
+        waiting(s, session)
+        return result
+
+    session = s.new_template_model("approval")
+    s.call("set_present_units", sessionId=session, units="kip_in_F")
+    s.close(session)
+    saved = (os.path.getsize(model), os.path.getmtime(model))
+    session = s.opened(s.call("open_model", absModelPath=model, mode="ReadWrite", units="kip_in_F"))
+    changed_by_the_program(session)
+    # Another table is edited while the approval is open: nothing is refused, and the model keeps waiting.
+    patterns = "Load Pattern Definitions"
+    result = edit_table(s, session, patterns, lambda rows: rows + [{next(iter(rows[0])): "IT_WAIT", s.profile["pattern_type_field"]: "Snow", "SelfWtMult": "0"}])
+    check(patterns in result["verifiedTableKeys"] and result["approval"]["status"] == "open", f"Edit of another table: {result}")
+    waiting(s, session)
+    # The agent has to say what it did. The text then names the value three times, the note and the other table.
+    try:
+        s.call("approve_changes", sessionId=session)
+        raise CheckFailed("approve_changes asked without a note")
+    except ToolError as error:
+        check("invalid_input" in str(error), f"approve_changes without a note: {error}")
+    asked = s.call("approve_changes", sessionId=session, note="Kept what the program stored.")
+    text = user_text(asked)
+    print("      " + text.replace("\n", "\n      "))
+    lines = text.split("\n")
+    check(lines[0] == f"{s.product} did not accept a value the AI assistant set. Verify what the AI assistant did to fix it.", f"First line: {lines[0]}")
+    check(lines[1].startswith(f'"{table}", ') and f', "{field}"' in lines[1] and lines[1].endswith(f" (AI assistant-->{s.product}-->current)"), f"Value line: {lines[1]}")
+    values = lines[1].rsplit(" (", 1)[0].rsplit(": ", 1)[1].split(" --> ")
+    check(len(values) == 3 and values[0] == value and values[1] == values[2] != value, f"Values: {values}")
+    check(lines[2:] == ["The AI assistant's note: Kept what the program stored.", "Also changed since then:", f'* "{patterns}" (1 row)'], f"Rest of the text: {lines[2:]}")
+    check("CSI" not in text and "hold" not in text.lower(), f"The server's own words in the user's text: {text}")
+    check(integrity(s, session) == "NeedsApproval", "Asking approved it")
+    # The user closes the model without saving: the server does it at once, and the file is as it was saved.
+    closed = s.call("approve_changes", sessionId=session, userAnswer="Close")
+    s.sessions.discard(session)
+    check(closed["status"] == "closed", f"Close by the user: {closed}")
+    check(session not in [i["sessionId"] for i in s.server.tool("list_sessions")], "The session is still listed")
+    check((os.path.getsize(model), os.path.getmtime(model)) == saved, "The model file changed although nothing was saved")
+
+    # Again, and this time the user approves: the model is saved with what the program stored.
+    session = s.opened(s.call("open_model", absModelPath=model, mode="ReadWrite", units="kip_in_F"))
+    _, _, rows = s.read_table(session, patterns)
+    check(not any("IT_WAIT" in row.values() for row in rows), "The unsaved load pattern is in the reopened model")
+    approve(s, session, changed_by_the_program(session))
+    s.close(session)
+    check(os.path.getmtime(model) > saved[1], "The approved model was not saved")
 
 
 def wrong_values_are_explained(s):
@@ -986,6 +1062,7 @@ SCENARIOS = [
     ("first-joint", first_joint_in_an_empty_table, {"SAP2000"}),
     ("kept-rows", rows_csi_keeps, {"SAP2000", "ETABS"}),
     ("ordinary-edits", ordinary_edits_verify, {"SAP2000", "ETABS"}),
+    ("approval", approval_by_the_user, {"SAP2000", "ETABS"}),
     ("wrong-values", wrong_values_are_explained, {"SAP2000", "ETABS"}),
     ("analysis", analysis_and_results, {"SAP2000", "ETABS"}),
     ("case-selection", run_chosen_cases, {"SAP2000", "ETABS"}),

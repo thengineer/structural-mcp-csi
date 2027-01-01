@@ -18,7 +18,7 @@ internal static class CsiTableExchange
         if (!Enum.IsDefined(mode)) throw new McpException("invalid_input: Unknown table read mode.");
         directory = ToolPath.Absolute(directory, "folder for the CSV files");
         bool editing = mode == TableReadMode.ForEditing;
-        if (editing) session.RequireEditAccess(correcting: tableKeys);
+        if (editing) session.RequireEditAccess(tables: true);
         if (editing && options?.Active == true) throw new McpException("invalid_input: Result filters apply to Display exports only.");
         if ((options?.ValueFields != null || options?.LocationFields != null) && options.Envelope is not (ResultEnvelope.AcrossCases or ResultEnvelope.ByCase))
             throw new McpException("invalid_input: valueFields and locationFields require a ByCase or AcrossCases envelope.");
@@ -94,8 +94,10 @@ internal static class CsiTableExchange
     public static TableApplyResult ApplyDatabase(CsiSession session, string directory, string[] tableKeys, CancellationToken cancellationToken = default,
         bool deleteMissingRows = false)
     {
-        session.RequireEditAccess(correcting: tableKeys);
+        session.RequireEditAccess(tables: true);
+        // While an approval is open every table can be edited, so that a solution can be finished before the user is asked.
         var earlier = session.Open?.Tables ?? [];
+        var later = (session.Open?.Later ?? []).ToDictionary(table => table.Key);
         cancellationToken.ThrowIfCancellationRequested();
         var empty = ValidateSelection(session, tableKeys, true);
         string folder = ToolPath.Absolute(directory, "folder with the CSV files");
@@ -207,7 +209,8 @@ internal static class CsiTableExchange
                     notTaken.AddRange(check.Mismatches.Concat(check.NotApplied).Where(cell => cell.Submitted.Length > 0 && cell.Note.StartsWith(ReadBack.NotTaken, StringComparison.Ordinal))
                         .Select(cell => item.Fields.FirstOrDefault(f => f.FieldKey == cell.Field)).OfType<TableField>().Select(field => (item.Key, field)));
                     if (check.NeedsApproval)
-                        open.Add(first is null ? new(item.Key, item.Before, item.Data, item.Fields, check) : first with { Check = check });
+                        open.Add(first is null ? new(item.Key, item.Before, item.Data, item.Fields, check) : first.Now(check));
+                    if (earlier.Length > 0) later[item.Key] = new(item.Key, later.GetValueOrDefault(item.Key)?.Before ?? item.Before, actual);
                     foreach (var cell in check.Rounded.Concat(check.Known)) logFile.WriteLine($"'{item.Key}': {Line(cell)}");
                     foreach (var cell in check.Mismatches) logFile.WriteLine($"'{item.Key}': MISMATCH {Line(cell)}");
                     foreach (var cell in check.NotApplied) logFile.WriteLine($"'{item.Key}': NOT APPLIED {Line(cell)}");
@@ -225,7 +228,7 @@ internal static class CsiTableExchange
                         notAdded.Add(new(item.Key, Capped(check.NotAddedRows, 10, "")));
                     }
                     // Rows CSI kept or added on its own leave a known state: every submitted row CSI did not refuse is in the model.
-                    if (check.KeptRows.Length + check.AddedRows.Length > 0 && !check.NeedsApproval)
+                    if (check.KeptRows.Length + check.AddedRows.Length > 0 && !check.SubmittedDiffers)
                     {
                         logFile.WriteLine($"All submitted rows are present. CSI kept {check.KeptRows.Length} row(s) the edit left out: {string.Join(", ", check.KeptRows)}. " +
                             $"CSI added {check.AddedRows.Length} row(s): {string.Join(", ", check.AddedRows)}.");
@@ -237,7 +240,7 @@ internal static class CsiTableExchange
                         logFile.WriteLine($"CSI did not apply {check.NotApplied.Length} edit(s) in '{item.Key}'. These cells hold the values from before the import.");
                         notApplied.Add(new(item.Key, check.NotApplied.Length, check.NotApplied.Take(ShownCells).ToArray()));
                     }
-                    if (!check.NeedsApproval)
+                    if (!check.SubmittedDiffers)
                     {
                         if (check.NotApplied.Length > 0) unverified.Add(item.Key);
                         continue;
@@ -277,7 +280,8 @@ internal static class CsiTableExchange
                 {
                     var check = ReadBack.Compare(table.Key, table.Before, table.Submitted,
                         ExportOrEmpty(session, table.Key, table.Fields, 0, true, () => ListTables(session).Empty.Contains(table.Key), out _), table.Fields);
-                    if (check.NeedsApproval) open.Add(table with { Check = check });
+                    check = check.With(check, table.Check);
+                    if (check.NeedsApproval) open.Add(table.Now(check));
                 }
                 catch (Exception ex)
                 {
@@ -291,7 +295,7 @@ internal static class CsiTableExchange
             ApprovalResult? approval = null;
             if (outcomeKnown && open.Count > 0)
             {
-                var question = OpenDifferences.InTables(session.Product, open.ToArray(), logPath, reported);
+                var question = OpenDifferences.InTables(session.Product, open.ToArray(), logPath, reported, later.Values.ToArray());
                 session.AwaitApproval(question);
                 approval = ChangeApproval.AfterImport(question);
             }
