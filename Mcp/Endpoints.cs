@@ -100,7 +100,7 @@ public sealed class ModelTools(CsiSessions sessions)
     public Task<string> TakeScreenshotAsync(Guid sessionId, string absPngPath, CancellationToken cancellationToken = default) =>
         sessions.InvokeAsync(sessionId, session => session.TakeScreenshot(absPngPath, cancellationToken), cancellationToken);
 
-    [McpServerTool(Name = "close_model"), Description("Close owned session. Default: ReadWrite saves, read-only modes don't. Integrity NeedsApproval/Uncertain: saving needs approve_changes first; false discards all unsaved (prior solver saves stay), ask user first. programExited false = program still running after 15 s: tell user, do not end it.")]
+    [McpServerTool(Name = "close_model"), Description("Close owned session. Default: ReadWrite saves, read-only modes don't. Integrity NeedsApproval: refused, only the user closes it, via approve_changes. Uncertain: saving needs approve_changes first; false discards all unsaved (prior solver saves stay), ask user first. programExited false = program still running after 15 s: tell user, do not end it.")]
     public Task<CloseResult> CloseModelAsync(Guid sessionId, bool? saveChanges = null, CancellationToken cancellationToken = default) => sessions.CloseAsync(sessionId, saveChanges, cancellationToken);
 
     [McpServerTool(Name = "show_model_for_recovery", Destructive = false), Description("Show owned CSI window for manual inspection/recovery. No save; integrity unchanged.")]
@@ -131,11 +131,13 @@ public sealed class DatabaseTools(CsiSessions sessions, ChangeApproval approval)
         return sessions.InvokeAsync(sessionId, session => CsiTableExchange.ApplyDatabase(session, absDirectory, tableKeys, cancellationToken, deleteMissingRows), cancellationToken);
     }
 
-    [McpServerTool(Name = "approve_changes"), Description("Ask the user to keep open differences after apply_database, or to save a model in unknown state (then close_model saveChanges=true). Server shows a form if client can. userApproved: true only after user agreed in chat to the question this server returned.")]
-    public async Task<ApprovalResult> ApproveChangesAsync(Guid sessionId, McpServer server, bool userApproved = false, CancellationToken cancellationToken = default)
+    [McpServerTool(Name = "approve_changes"), Description("Ask the user to approve what you did where the program did not accept a value (after apply_database), or to save a model in unknown state (then close_model saveChanges=true). Server shows a form if client can; user can approve, ask for something else, or close the model unsaved.")]
+    public async Task<ApprovalResult> ApproveChangesAsync(Guid sessionId, McpServer server,
+        [Description("One sentence for the user: what you did about the value.")] string? note = null,
+        [Description("Only after the user answered in chat the text this tool returned.")] UserAnswer userAnswer = UserAnswer.None, CancellationToken cancellationToken = default)
     {
         if (await sessions.ToApproveAsync(sessionId, cancellationToken) is not { } open) return new("nothing_open", "Nothing is waiting for approval in this session.");
-        var (outcome, result) = await approval.AskAsync(server, sessions, sessionId, open, userApproved, cancellationToken);
+        var (outcome, result) = await approval.AskAsync(server, sessions, sessionId, open, note, userAnswer, cancellationToken);
         if (ToolCall.Current is { } call) call.Facts = new(outcome);
         return result;
     }

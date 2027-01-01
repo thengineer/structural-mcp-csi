@@ -79,7 +79,7 @@ Example prompts:
 - `get_table_fields`: Fields of one exact table key.
 - `read_database`: Export tables to CSVs in a folder.
 - `apply_database`: Apply edited CSVs from this session's ForEditing export (same folder + tableKeys).
-- `approve_changes`: Ask the user to keep open differences after apply_database, or to save a model in unknown state (then close_model saveChanges=true).
+- `approve_changes`: Ask the user to approve what you did where the program did not accept a value (after apply_database), or to save a model in unknown state (then close_model saveChanges=true).
 - `list_result_selections`: Case, combo and group names for read_database.
 
 **Analysis**
@@ -112,7 +112,7 @@ ETABS and SAP2000 sometimes store something else than they were told. After ever
 - **Rounding**, capitalization and lists in another order are accepted.
 - **Minor changes**, such as a unit mass adjusted to the unit weight, are reported to the assistant, and work continues.
 - **Ignored edits** are reported the same way: the program kept the old value, so the model did not change there.
-- **Major changes**, such as a value the program replaced with its own or a possible unit error, put the model on hold: the server does not edit further, run an analysis or a design, or save the model. The assistant can correct its own slip in the same table. To keep what ETABS or SAP2000 stored, it needs your approval. You are asked in a form: Accept keeps it, Decline does not. If your AI client cannot show forms, the assistant asks you in the chat.
+- **Major changes**, such as a value the program replaced with its own or a possible unit error, make the model wait for your approval: the server does not run an analysis or a design, and does not save or close the model. The assistant can still edit tables, to enter a value the program stores or to finish another solution. If the program's value stays, or the assistant worked around it, you are asked in a form that shows each value as it was set, as the program stored it and as it is now. You can approve, tell the assistant to do something else, or close the model without saving. If your AI client cannot show forms, the assistant asks you in the chat.
 
 This does not replace your own check of the model and its results.
 

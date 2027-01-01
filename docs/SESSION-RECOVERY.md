@@ -41,33 +41,48 @@ these levels:
 | Numerics | The same number written differently (`1.20` and `1.2`), numbers that agree to six digits, other capitalization (`snow` and `Snow`), a list in another order, internal IDs (`GUID`) | Accepted. All but the first are written to the import log |
 | Minor | Shear modulus and unit mass that agree with the other values in the row, new colors, filled-in empty cells, a value submitted on every row of a record that CSI shows on its first row only, such as the damping of a spectrum (`knownChanges`); rows CSI kept because they are in use, or added on its own (`tablesWithDifferences`) | Flagged with the values. Tell the user and judge whether it matters. The session stays usable |
 | Not applied | An edit CSI ignored: the cell still holds the value from before the import (`editsNotApplied`) | Reported with both values. The model did not change there, so nothing needs approval and the session stays usable. The table counts as not verified. Tell the user the edit is not in the model |
-| Major | Any other changed value, a possible unit error, an edit CSI replaced with a value of its own, missing rows, another order of stories or of the rows within one record, such as the points of a curve or the layers of a wall (`mismatches`) | The model is on hold until this is corrected or the user approves |
+| Major | Any other changed value, a possible unit error, an edit CSI replaced with a value of its own, missing rows, another order of stories or of the rows within one record, such as the points of a curve or the layers of a wall (`mismatches`) | The model waits for the user's approval until this is corrected or the user approves |
 
 A new row that CSI reports in its import log and does not add is no difference in the model: it
 is as before for that row. Such rows are listed in `rowsNotAdded`, with CSI's message in
 `csiErrors` and its description of the field in `fieldDescriptions`. Correct the value and import
 again. A row that existed before and is gone is a major difference.
 
-After a major difference the session is `NeedsApproval`: reading works, but editing, analysis,
-design and saving are refused, also when closing. `approval.message` in the result lists the
-differences. Nobody is asked yet, because most of them are the agent's own slips, such as a
-word CSI does not know. There are three ways out:
+After a major difference the session is `NeedsApproval`: the model waits for the user's
+approval. Reading works and every table can still be edited, so that a solution can be
+finished before the user is asked. Saving, analysis, design, closing the model and edits
+other than table edits are refused. `approval.message` in the result lists the differences.
+Nobody is asked yet, because most of them are the agent's own slips, such as a word CSI does
+not know. It ends in one of these ways:
 
-- Correct the same tables: `read_database` with `ForEditing`, then `apply_database`. This needs
-  no approval. The result is compared with the first import, so a wrong value that is still
+- **Fixed:** enter a value CSI can store in the same table, with `read_database`
+  (`ForEditing`) and `apply_database`. Once no changed cell holds CSI's value, the approval
+  ends by itself. The result is compared with the first import, so a value that is still
   there stays open, also when it is submitted again as CSI stored it or when CSI ignores the
   correction. Tell the user every value that was changed to get the import accepted.
-- Call `approve_changes` if the user asked for the submitted value, or if what CSI stored
-  should stay. The user decides, not the agent.
-- A model nobody needs is closed with `close_model` and `saveChanges: false`. This also
-  discards all other unsaved changes, so ask the user first if there are any.
+- **Kept or worked around:** if CSI's value stays, or the row was removed or replaced by
+  something else, call `approve_changes` with `note`, one sentence on what was done. The user
+  decides, not the agent.
 
-`approve_changes` asks the user. Where the client can show forms, the server asks directly
-and waits up to 10 minutes: Accept keeps what CSI stored, Decline does not. Otherwise, or
-when the client ends the call before the user answered, it returns the question: show it
-word for word and call `approve_changes` with `userApproved: true` only after the user
-agreed. The server cannot check that an agent really asked. An approval is written to the
-import log and covers only the differences in that question.
+`approve_changes` asks the user. The text names each value as it was set, as the program
+stored it and as it is now, then the note, then the tables that were edited since, with the
+number of rows that changed. The user has three options:
+
+- **Approve:** the approval ends and work continues.
+- **Do something else:** what the user typed is returned to the agent. The model is unchanged
+  and keeps waiting; the agent works on and calls `approve_changes` again.
+- **Close the model without saving:** the server closes the model at once. This is the only
+  way to close a model that waits for approval, and it discards everything since the last
+  save.
+
+Where the client can show forms, the server asks directly and waits up to 10 minutes. A form
+that is declined or closed is no answer. A form that runs out counts as not approved, and an
+answer given after that does not arrive: the result says so, and the agent tells the user.
+Otherwise, or when the client ends the call before the user answered, `approve_changes`
+returns the text: show it word for word with its three options, and after the user answered
+call `approve_changes` with `userAnswer: Approve` or `userAnswer: Close`. Any other answer is
+an instruction to the agent and needs no call. The server cannot check that an agent really
+asked. An approval is written to the import log and covers only the differences in that text.
 
 A value nobody edited, or a factor such as 1000, points to a problem in the CSI program:
 check it there before approving.
