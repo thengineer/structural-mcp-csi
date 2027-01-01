@@ -66,4 +66,25 @@ public sealed class UnitsTests
         var error = Assert.Throws<McpException>(() => CsiSession.ReadPresentUnits(model.Object, "Read present units"));
         Assert.Contains("-100", error.Message);
     }
+
+    [Fact]
+    public void UnitsAreSetAndReadBack()
+    {
+        var model = new Mock<cSapModel>();
+        var present = eUnits.kip_in_F;
+        model.Setup(m => m.SetPresentUnits(It.IsAny<eUnits>())).Callback<eUnits>(units => present = units).Returns(0);
+        model.Setup(m => m.GetPresentUnits()).Returns(() => present);
+        CsiSession.SetUnits(model.Object, eUnits.kN_m_C);
+        Assert.Equal(eUnits.kN_m_C, present);
+    }
+
+    [Fact]
+    public void UnitsTheProgramDoesNotTakeAreAnError()
+    {
+        var model = new Mock<cSapModel>();
+        model.Setup(m => m.SetPresentUnits(It.IsAny<eUnits>())).Returns(0);
+        model.Setup(m => m.GetPresentUnits()).Returns(eUnits.kip_in_F);
+        Assert.StartsWith("readback_mismatch:", Assert.Throws<McpException>(() => CsiSession.SetUnits(model.Object, eUnits.kN_m_C)).Message);
+        Assert.StartsWith("invalid_input:", Assert.Throws<McpException>(() => CsiSession.SetUnits(model.Object, (eUnits)99)).Message);
+    }
 }

@@ -47,18 +47,24 @@ internal sealed class CsiSession(cOAPI application, Installation installation, s
         CheckModelPath(allowEtabsTextBackup: true);
     }
 
+    /// <summary>Sets the units the API's values are in and checks that the program took them.</summary>
+    internal static void SetUnits(cSapModel model, eUnits units)
+    {
+        if (!Enum.IsDefined(units)) throw new McpException("invalid_input: Unknown CSI unit system.");
+        Check(model.SetPresentUnits(units), "Set present units");
+        if (model.GetPresentUnits() != units) throw new McpException("readback_mismatch: CSI did not retain requested present units.");
+    }
+
     internal ModelUnits SetPresentUnits(eUnits units)
     {
         // Open differences are compared again in the units they were found in.
         RequireApproved();
-        if (!Enum.IsDefined(units)) throw new McpException("invalid_input: Unknown CSI unit system.");
-        Check(SapModel.SetPresentUnits(units), "Set present units");
-        InvalidateExports();
-        if (SapModel.GetPresentUnits() != units) throw new McpException("readback_mismatch: CSI did not retain requested present units.");
+        try { SetUnits(SapModel, units); }
+        finally { InvalidateExports(); }
         return GetPresentUnits();
     }
 
-    internal void SwitchModel(string path, OpenMode mode, bool saveChanges, ModelOpenPlan plan)
+    internal void SwitchModel(string path, OpenMode mode, bool saveChanges, ModelOpenPlan plan, eUnits units = eUnits.N_m_C)
     {
         CheckModelPath();
         if (saveChanges && Mode != OpenMode.ReadWrite) throw new McpException("read_only_session: Explicit save requires ReadWrite.");
@@ -91,6 +97,7 @@ internal sealed class CsiSession(cOAPI application, Installation installation, s
             Mode = mode;
             _etabsTextBackupReported = false;
             launch.Step("check_path", "model_path_mismatch", "Check the open model's path", () => CheckModelPath());
+            SetUnits(SapModel, units);
             InvalidateExports();
             _lastAnalysis = null;
             Integrity = ModelIntegrity.Ready;

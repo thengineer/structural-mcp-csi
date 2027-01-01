@@ -58,7 +58,7 @@ Example prompts:
 - `get_model_version`: Product + exact saved-with release from native model file header.
 - `new_blank_model`: Blank model -> ReadWrite sessionId + units.
 - `new_model_from_template`: New model -> ReadWrite sessionId + units.
-- `open_model`: Open .sdb/.edb/.fdb -> sessionId + units.
+- `open_model`: Open .sdb/.edb/.fdb in the given units -> sessionId + units.
 - `switch_model`: Open another model in same CSI instance -> same sessionId + units.
 - `model_info`: Active model: product version, mode, integrity, present units, lock, case statuses; ETABS story names.
 - `set_present_units`: Set API present units (not GUI display); pick for precision before table export/edit.

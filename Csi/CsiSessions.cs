@@ -10,10 +10,10 @@ public sealed class CsiSessions : IDisposable
     private readonly StaDispatcher _sta = new();
     private readonly Dictionary<Guid, CsiSession> _sessions = [];
 
-    public Task<OpenedModel> OpenAsync(string? installationId, string modelPath, OpenMode mode, bool visible) =>
-        OpenAsync(installationId, modelPath, mode, visible, null, default);
+    public Task<OpenedModel> OpenAsync(string? installationId, string modelPath, OpenMode mode, bool visible, eUnits units = eUnits.N_m_C) =>
+        OpenAsync(installationId, modelPath, mode, visible, units, null, default);
 
-    internal async Task<OpenedModel> OpenAsync(string? installationId, string modelPath, OpenMode mode, bool visible,
+    internal async Task<OpenedModel> OpenAsync(string? installationId, string modelPath, OpenMode mode, bool visible, eUnits units,
         Func<ModelOpenPlan, CancellationToken, Task<string>>? confirmUpgrade, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -46,7 +46,7 @@ public sealed class CsiSessions : IDisposable
             {
                 // Check the running API before it sees the file. A launcher that
                 // actually starts a different release must never convert the model.
-                Start(application, launch, installation, eUnits.kip_in_F, visible);
+                Start(application, launch, installation, units, visible);
                 var model = launch.Step("check_version", "version_check_failed", "Read running CSI version", () =>
                 {
                     var running = application.SapModel;
@@ -82,6 +82,8 @@ public sealed class CsiSessions : IDisposable
                         (saved.SavedWithVersion.Revision >= 0 && saved.SavedWithVersion != expected))
                         throw new McpException($"upgrade_save_failed: CSI saved '{path}' with {saved.SavedWithVersion}; expected {expected}.");
                 });
+                // SAP2000 opens a model in the units it was saved with, whatever the program was started with; ETABS keeps the start units.
+                CsiSession.SetUnits(model, units);
             }, justSaved: plan.IsUpgrade);
         }, cancellationToken);
     }
@@ -262,7 +264,7 @@ public sealed class CsiSessions : IDisposable
         return session;
     }
 
-    internal Task<OpenedModel> SwitchAsync(Guid sessionId, string modelPath, OpenMode mode, bool saveChanges, CancellationToken cancellationToken) =>
+    internal Task<OpenedModel> SwitchAsync(Guid sessionId, string modelPath, OpenMode mode, bool saveChanges, eUnits units, CancellationToken cancellationToken) =>
         _sta.InvokeAsync(() =>
         {
             var session = GetLive(sessionId);
@@ -273,7 +275,7 @@ public sealed class CsiSessions : IDisposable
                 s.Mode != OpenMode.ReadOnly && StringComparer.OrdinalIgnoreCase.Equals(s.ModelPath, path)))
                 throw new McpException("model_in_use: The destination already has a save-capable session.");
             var before = session.Mode;
-            try { session.SwitchModel(path, mode, saveChanges, plan); }
+            try { session.SwitchModel(path, mode, saveChanges, plan, units); }
             finally { RecordState(session); }
             RecordClosed(before, saveChanges);
             return new OpenedModel(sessionId, session.GetPresentUnits());
