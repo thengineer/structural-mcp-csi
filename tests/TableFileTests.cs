@@ -10,6 +10,13 @@ public class TableFileTests
     ];
 
     [Fact]
+    public void TheDesignCodeNoteIsServedAndTheTableNotesPointToIt()
+    {
+        Assert.Contains("EN 1993-1-1:2005/A1:2014", CatalogEndpoints.DesignCodes());
+        Assert.Contains("csi://knowledge/design-codes", CatalogEndpoints.TableImportNotes());
+    }
+
+    [Fact]
     public void CsiTabsRoundTripThroughRealCsv()
     {
         const string tabData = "Label\tNote\tElevation\r\n001\tLevel 2, \"North\"\t\r\n";
@@ -51,6 +58,9 @@ public class TableFileTests
     private static TableData PatternTable(params string[][] rows) =>
         new(["Name", "Type", "SelfWtMult", "GUID"], rows.Length, rows.SelectMany(row => row).ToArray());
 
+    private static PlacedMessage[] Messages(string log, params (string Key, TableData Data, TableField[] Fields)[] submitted) =>
+        ImportMessage.Read(log).Select(message => PlacedMessage.Place(message, submitted)).ToArray();
+
     [Fact]
     public void WarningsAreReadFromEtabsAndSap2000ImportLogs()
     {
@@ -60,12 +70,65 @@ public class TableFileTests
         Assert.Equal(new[] {
             "Can not delete material property A992Fy50!  It is used in the frame section property named W14X500.",
             "Can not delete material property A615Gr60!  It is used in the frame section property named ConcCol." },
-            CsiTableExchange.ImportWarnings(etabs));
+            Messages(etabs).Select(m => m.Line()));
         string sap = "*** Warning Message 1 ***\nTable name:  MATERIAL PROPERTIES 01 - GENERAL\n" +
             "Can not delete material Q355!  It is used in the frame section property named FSEC1.\n\n";
         Assert.Equal(new[] { "MATERIAL PROPERTIES 01 - GENERAL: Can not delete material Q355!  It is used in the frame section property named FSEC1." },
-            CsiTableExchange.ImportWarnings(sap));
-        Assert.Empty(CsiTableExchange.ImportWarnings("Number of warnings:  0\r\n"));
+            Messages(sap).Select(m => m.Line()));
+        Assert.All(Messages(etabs + sap), m => Assert.False(m.Message.IsError));
+        Assert.Empty(Messages("Number of errors:  0\r\nNumber of warnings:  0\r\n"));
+    }
+
+    // The detailed part of the import logs of ETABS 23.3.2 and SAP2000 27.1.0, as they wrote it.
+    private static string DetailedLog(string kind, string table, string field, int record, string text, string summary) =>
+        $"Number of errors:  1\r\nNumber of warnings:  0\r\nNumber of informational messages:  0\r\n\r\n\r\n********** DATABASE IMPORT SUMMARY LOG **********\r\n\r\n{summary}\r\n\r\n\r\n\r\n" +
+        $"********** DATABASE IMPORT DETAILED LOG **********\r\n\r\n\r\n*** {kind} Message 1 ***\r\nTable name:  {table}\r\nField name:  {field}\r\nRecord:  {record}\r\n{text}\r\n\r\n{summary}\r\n";
+
+    [Fact]
+    public void AMessageIsPlacedInTheSubmittedRowAndField()
+    {
+        // ETABS names the field by its display name, in capitals. Here the load pattern Live was given the type Earthquake.
+        TableField[] patterns = [new("Name", "Name", null, true), new("Type", "Type", null, true), new("SelfWtMult", "Self Weight Multiplier", null, true), new("GUID", "GUID", null, true)];
+        var error = Assert.Single(Messages(DetailedLog("Error", "LOAD PATTERN DEFINITIONS", "TYPE", 2, "Item Earthquake not recognized; record skipped",
+            "Load Pattern Definitions Table:  1 of 2 records successfully read"),
+            ("Load Pattern Definitions", PatternTable(["Dead", "Dead", "1", "g-dead"], ["Live", "Earthquake", "0", "g-live"]), patterns)));
+        Assert.True(error.Message.IsError);
+        Assert.Equal(("Load Pattern Definitions", 1, "Live", "Type", "Earthquake"), (error.TableKey, error.Row, error.RowLabel, error.Field?.FieldKey, error.Submitted));
+        Assert.Equal("Load Pattern Definitions, row 2 (Live), Type 'Earthquake': Item Earthquake not recognized; record skipped", error.Line());
+        Assert.Equal("row 2 (Live), Type 'Earthquake': Item Earthquake not recognized; record skipped", error.Line(withTable: false));
+
+        // "Concrete Design?" is the display name of the field Concrete, which was left empty.
+        TableField[] groups = [new("Name", "Name", null, true), new("Steel", "Steel Design?", null, true), new("Concrete", "Concrete Design?", null, true)];
+        var warning = Assert.Single(Messages(DetailedLog("Warning", "GROUP DEFINITIONS", "CONCRETE DESIGN?", 2, "The Concrete Design? field is blank; default value is used",
+            "Group Definitions Table:  2 of 2 records successfully read"),
+            ("Group Definitions", new(["Name", "Steel", "Concrete"], 2, ["All", "Yes", "Yes", "G1", "No", ""]), groups)));
+        Assert.False(warning.Message.IsError);
+        Assert.Equal("Group Definitions, row 2 (G1), Concrete '': The Concrete Design? field is blank; default value is used", warning.Line());
+
+        // SAP2000 writes the field key. A table without a Name column is labeled by its first column.
+        TableField[] members = [new("GroupName", "GroupName", null, true), new("ObjectType", "ObjectType", null, true), new("ObjectLabel", "ObjectLabel", null, true)];
+        var sap = Assert.Single(Messages(DetailedLog("Error", "GROUPS 2 - ASSIGNMENTS", "OBJECTTYPE", 1, "Element type Beam not recognized; record skipped",
+            "Groups 2 - Assignments Table:  0 of 1 records successfully read"),
+            ("Joint Coordinates", new(["Joint"], 1, ["1"]), [new("Joint", "Joint", null, true)]),
+            ("Groups 2 - Assignments", new(["GroupName", "ObjectType", "ObjectLabel"], 1, ["G1", "Beam", "1"]), members)));
+        Assert.Equal("Groups 2 - Assignments, row 1 (G1), ObjectType 'Beam': Element type Beam not recognized; record skipped", sap.Line());
+    }
+
+    [Fact]
+    public void AMessageThatCannotBePlacedKeepsWhatCsiSaid()
+    {
+        TableField[] fields = [new("Name", "Name", null, true), new("Type", "Type", null, true)];
+        (string, TableData, TableField[]) patterns = ("Load Pattern Definitions", new(["Name", "Type"], 1, ["Dead", "Dead"]), fields);
+        string Line(string table, string field, int record) =>
+            Assert.Single(Messages(DetailedLog("Error", table, field, record, "Item X not recognized; record skipped", ""), patterns)).Line();
+        // A record beyond the submitted rows, a field the table does not have, a table that was not submitted.
+        Assert.Equal("Load Pattern Definitions, record 5, Type: Item X not recognized; record skipped", Line("LOAD PATTERN DEFINITIONS", "TYPE", 5));
+        Assert.Equal("Load Pattern Definitions, row 1 (Dead), AUTO LOAD: Item X not recognized; record skipped", Line("LOAD PATTERN DEFINITIONS", "AUTO LOAD", 1));
+        Assert.Equal("LOAD CASES, record 1, TYPE: Item X not recognized; record skipped", Line("LOAD CASES", "TYPE", 1));
+        var unplaced = Assert.Single(Messages(DetailedLog("Error", "LOAD CASES", "TYPE", 1, "Item X not recognized; record skipped", ""), patterns));
+        Assert.Null(unplaced.TableKey);
+        Assert.Null(unplaced.Row);
+        Assert.Null(unplaced.Field);
     }
 
     [Fact]

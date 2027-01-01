@@ -59,12 +59,19 @@ internal static partial class ReadBack
             };
         }
 
+        /// <summary>New rows CSI said it skipped. The model is as before for them, so they are reported and need no approval.</summary>
+        internal string[] NotAddedRows { get; init; } = [];
+
+        /// <summary>CSI changed or lost something, which the user has to approve.</summary>
+        internal bool NeedsApproval => Mismatches.Length > 0 || MissingRows.Length > 0 || ReorderedRecords.Length > 0;
         /// <summary>Every submitted row is in the model with its values. CSI may have kept or added other rows.</summary>
-        internal bool SubmittedRowsPresent => Mismatches.Length == 0 && MissingRows.Length == 0 && ReorderedRecords.Length == 0;
+        internal bool SubmittedRowsPresent => !NeedsApproval && NotAddedRows.Length == 0;
         internal bool Verified => SubmittedRowsPresent && KeptRows.Length == 0 && AddedRows.Length == 0 && NotApplied.Length == 0;
     }
 
-    internal static Result Compare(string tableKey, TableData before, TableData submitted, TableData actual, TableField[] fields)
+    /// <param name="refused">Submitted rows, counted from 0, that CSI's import log names in an error or warning.</param>
+    internal static Result Compare(string tableKey, TableData before, TableData submitted, TableData actual, TableField[] fields,
+        IReadOnlySet<int>? refused = null)
     {
         // An empty table has no fixed header: SAP2000 27 gives Joint Coordinates fewer columns once it has rows.
         // A column missing on one side counts as blank there, so a value in it still shows up as a difference.
@@ -124,8 +131,20 @@ internal static partial class ReadBack
                 listMoved |= other.Index < previous;
                 previous = other.Index;
             }
-        return new(rounded.ToArray(), known.ToArray(), mismatches.Select(m => returned.Contains(m.Field) ? m : m with { Note = NotReturned }).ToArray(), sent.Where(row => !pairs.ContainsKey(row)).Select(row => row.Name).ToArray(),
-            kept.ToArray(), added.ToArray(), orderMatters ? reordered.ToArray() : []) { ListedInOtherOrder = listMoved, NotApplied = notApplied.ToArray() };
+        // A new row that CSI reported and did not add leaves the model as it was. Every other absent row is a loss:
+        // it existed before, or CSI dropped it without a word. Where the edit left out a row, a "new" row can be
+        // that row under another name, so nothing counts as merely not added there.
+        var absent = sent.Where(row => !pairs.ContainsKey(row)).ToArray();
+        bool nothingLeftOut = old.All(sources.Contains);
+        var notAdded = absent.Where(row => nothingLeftOut && refused?.Contains(row.Index) == true && !origin.ContainsKey(row)).ToArray();
+        return new(rounded.ToArray(), known.ToArray(), mismatches.Select(m => returned.Contains(m.Field) ? m : m with { Note = NotReturned }).ToArray(), absent.Except(notAdded).Select(row => row.Name).ToArray(),
+            kept.ToArray(), added.ToArray(), orderMatters ? reordered.ToArray() : [])
+        {
+            ListedInOtherOrder = listMoved,
+            NotApplied = notApplied.ToArray(),
+            // With the row's place in the submitted table, as CSI's own messages count it.
+            NotAddedRows = notAdded.Select(row => row.Label == $"row {row.Index + 1}" ? row.Label : $"row {row.Index + 1} ({row.Label})").ToArray()
+        };
     }
 
     private static TableData WithColumns(TableData table, string[] columns)

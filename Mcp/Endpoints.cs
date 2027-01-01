@@ -79,7 +79,7 @@ public sealed class ModelTools(CsiSessions sessions)
     public Task<SteelOverwriteResult[]> SetSteelDesignOverwritesAsync(Guid sessionId, string[] frames, SteelOverwrite[] overwrites, CancellationToken cancellationToken = default) =>
         sessions.InvokeAsync(sessionId, session => ModelAssignments.SetSteelOverwrites(session, frames, overwrites), cancellationToken);
 
-    [McpServerTool(Name = "run_design"), Description("Run design in ReadWrite -> status per procedure. types: all, one name or array of steel, concrete, composite-beam, composite-column, concrete-shell, concrete-slab, aluminum, cold-formed. stories: ETABS concrete-slab only, exact names, default all eligible.")]
+    [McpServerTool(Name = "run_design"), Description("Run design in ReadWrite -> status per procedure. types: all, one name or array of steel, concrete, composite-beam, composite-column, concrete-shell, concrete-slab, aluminum, cold-formed. stories: ETABS concrete-slab only, exact names, default all eligible. Design code = field of Program Control table; exact names: csi://knowledge/design-codes.")]
     public Task<DesignOutcome[]> RunDesignAsync(Guid sessionId, JsonElement types, string[]? stories = null, CancellationToken cancellationToken = default)
     {
         string[] requested = types.ValueKind switch
@@ -124,7 +124,7 @@ public sealed class DatabaseTools(CsiSessions sessions, ChangeApproval approval)
             new(cases, combos, groups, envelope, valueFields, locationFields), cancellationToken), cancellationToken);
     }
 
-    [McpServerTool(Name = "apply_database"), Description("Apply edited CSVs from this session's ForEditing export (same folder + tableKeys). Each CSV replaces its whole table: keep the exported rows, add or edit. Leaving rows out is refused unless deleteMissingRows=true (deletes them). Server compares every value after import, also unedited ones. Check errors + warnings. mismatches = major: model on hold, follow approval.message. editsNotApplied = CSI kept the old value: tell the user. knownChanges, tablesWithDifferences (rows CSI kept/added) = minor: tell the user both values; session stays usable. unverifiedTableKeys without mismatches/editsNotApplied = unknown state. Pitfalls: csi://knowledge/table-import-notes.")]
+    [McpServerTool(Name = "apply_database"), Description("Apply edited CSVs from this session's ForEditing export (same folder + tableKeys). Each CSV replaces its whole table: keep the exported rows, add or edit. Leaving rows out is refused unless deleteMissingRows=true (deletes them). Server compares every value after import, also unedited ones. Check the result: csiErrors, csiWarnings name row + field; fieldDescriptions = CSI's text + allowed values for each field whose value it did not take. mismatches = major: model on hold, follow approval.message. editsNotApplied = CSI kept the old value: tell the user. rowsNotAdded = new rows CSI skipped: no hold; fix the value, import again. knownChanges, tablesWithDifferences (rows CSI kept/added) = minor: tell the user both values; session stays usable. unverifiedTableKeys without mismatches/editsNotApplied = unknown state. Pitfalls: csi://knowledge/table-import-notes.")]
     public Task<TableApplyResult> ApplyDatabaseAsync(Guid sessionId, string absDirectory, string[] tableKeys, bool deleteMissingRows = false, CancellationToken cancellationToken = default)
     {
         Requests(tableKeys);
@@ -165,7 +165,25 @@ public sealed class CatalogEndpoints(TableCatalog catalog, CsiSessions sessions)
 
         An empty table exports for editing as a header without rows. Add rows below it and apply as usual. Leave GUID blank in new rows: ETABS generates it, and the import still verifies.
 
-        ETABS `Group Assignments` uses ObjectType=Line for frame objects, not Frame or Beam.
+        ## Values a field accepts (ETABS and SAP2000)
+
+        Before writing a field with fixed choices, call `get_table_fields` with the sessionId. `description` is CSI's own text for the field. For most such fields it names the allowed values ("This is one of the following ...", "This is either ... or ...", "Yes ... Otherwise it is No"). It is not always complete, and some fields with fixed choices have no such text.
+
+        The two programs use other words for the same thing. A frame object is `Line` in ETABS `Group Assignments` (not Frame or Beam) and `Frame` in SAP2000 `Groups 2 - Assignments`. An earthquake load pattern is `Seismic` in ETABS and `Quake` in SAP2000. Write Yes/No fields as `Yes` or `No`. Letter case and outer spaces do not matter: `snow` is stored as `Snow`.
+
+        What CSI does with a value it does not know differs by field and program (measured on ETABS 23.3.2 and SAP2000 27.1.0). The return code is 0 every time. `apply_database` reports what happened and does not correct it:
+
+        - CSI skips the row ("... not recognized; record skipped"). A new row is then not added (`rowsNotAdded`). For a row that existed, the item is gone from the model afterwards, as with an ETABS load pattern given an unknown type.
+        - CSI takes a default ("... default value assumed"). A SAP2000 load pattern given an unknown type becomes `Dead`.
+        - CSI stores another value without any message. In a Yes/No field everything but `Yes` becomes `No` (`true`, `1`, `On`). An unknown color becomes `Black`.
+
+        CSI's wording is not always what happened: SAP2000 reports "record skipped" for a new frame section with an unknown shape and still adds a section of that name, its default (`Rectangular`, 0.5 m by 0.3 m). Go by `mismatches` and `rowsNotAdded`, which are read back from the model.
+
+        `csiErrors` and `csiWarnings` name the row and field, and `fieldDescriptions` repeats CSI's text for each field whose value was not taken.
+
+        ## Design codes
+
+        The design code fields of `Program Control` (`StlFrmCode`, `ConcFrmCode` and others in ETABS; `SteelCode`, `ConcCode` and others in SAP2000) take only CSI's own spelling of a code name, and CSI's description does not list the names. Another name gives no message, and ETABS then sets a code of its own. Read csi://knowledge/design-codes for the names before you write one.
 
         ## GUID columns
 
@@ -198,11 +216,19 @@ public sealed class CatalogEndpoints(TableCatalog catalog, CsiSessions sessions)
         return reader.ReadToEnd();
     }
 
+    [McpServerResource(Name = "design_codes", UriTemplate = "csi://knowledge/design-codes", MimeType = "text/markdown"),
+     Description("Design code names ETABS and SAP2000 take, by design type and Program Control field; lists of one release each.")]
+    public static string DesignCodes()
+    {
+        using var reader = new StreamReader(typeof(CatalogEndpoints).Assembly.GetManifestResourceStream("CsiMcp.DesignCodes")!);
+        return reader.ReadToEnd();
+    }
+
     [McpServerTool(Name = "search_table_names", ReadOnly = true, Destructive = false), Description("Find table keys + display names in installation's catalog. Case-insensitive; literal unless regex=true.")]
     public TableInfo[] SearchTableNames(string installationId, string query, bool regex = false) =>
         catalog.SearchTableNames(installationId, query, regex);
 
-    [McpServerTool(Name = "get_table_fields", ReadOnly = true, Destructive = false), Description("Fields of one exact table key. With sessionId: live units + importability.")]
+    [McpServerTool(Name = "get_table_fields", ReadOnly = true, Destructive = false), Description("Fields of one exact table key. With sessionId: live units, importability + CSI's own description, which names the allowed values where CSI documents them. Read it before writing a field with fixed choices; csi://knowledge/table-import-notes.")]
     public Task<TableField[]> GetTableFieldsAsync(string installationId, string tableKey, Guid? sessionId = null, CancellationToken cancellationToken = default)
     {
         DatabaseTools.Requests(tableKey);

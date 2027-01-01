@@ -667,6 +667,115 @@ def ordinary_edits_verify(s):
     s.close(session, saveChanges=False)
 
 
+def wrong_values_are_explained(s):
+    """Values CSI does not know: its message is placed in the submitted row and comes with its own description of the field.
+
+    Measured on ETABS 23.3.2 and SAP2000 27.1.0. The return code is 0 every time, and nothing is corrected."""
+    session = s.new_template_model("wrong-values", "geometry_template")
+    etabs = s.product == "ETABS"
+
+    def described(result, table, field, *words):
+        texts = [d["description"] for d in result.get("fieldDescriptions") or [] if (d["tableKey"], d["field"]) == (table, field)]
+        check(len(texts) == 1 and all(word.lower() in texts[0].lower() for word in words),
+              f"{table}.{field} is not described with {words}: {result.get('fieldDescriptions')}")
+
+    def placed(result, key, *parts):
+        check(sum(all(part in line for part in parts) for line in result.get(key) or []) == 1, f"No {key} line with {parts}: {result.get(key)}")
+
+    def changed(result):
+        return [(c["row"], c["field"], c["submitted"], c["readBack"]) for t in result.get("mismatches") or [] for c in t["cells"]]
+
+    def taken(label, result):
+        check(result["errors"] == 0 and not result["unverifiedTableKeys"] and not result.get("mismatches") and not result.get("approval"), f"{label}: {result}")
+
+    def skipped(label, result, table, row, field, wrong, right):
+        check(result["returnCode"] == 0 and result["errors"] == 1 and result.get("rowsNotAdded") == [{"tableKey": table, "rows": [row]}]
+              and not result.get("mismatches") and not result["unverifiedTableKeys"], f"{label}: {result}")
+        placed(result, "csiErrors", f"{table}, {row}, {field} '{wrong}'", "record skipped")
+        described(result, table, field, right)
+        # The model is as before for that row: nothing to approve, and work goes on.
+        check(not result.get("approval") and integrity(s, session) == "Modified", f"{label} needs approval: {result}")
+
+    # CSI documents the values of many fields. The two programs name an earthquake differently.
+    patterns, kind, name = "Load Pattern Definitions", s.profile["pattern_type_field"], "Name" if etabs else "LoadPat"
+    quake = "Seismic" if etabs else "Quake"
+    fields = {f["fieldKey"]: f.get("description") or "" for f in s.call("get_table_fields", installationId=s.id, tableKey=patterns, sessionId=session)}
+    check("Snow" in fields[kind] and quake in fields[kind], f"The load pattern types are not described: {fields[kind]!r}")
+
+    def pattern(label, value):
+        return {name: label, kind: value, "SelfWtMult": "0"} | ({"IsAuto": "No"} if etabs else {})
+
+    taken(quake, edit_table(s, session, patterns, lambda rows: rows + [pattern("IT_A", "Live"), pattern("IT_Q", quake)]))
+
+    # An existing pattern gets a type CSI does not know. ETABS deletes the pattern; SAP2000 makes it Dead.
+    result = edit_table(s, session, patterns, lambda rows: next(row for row in rows if row[name] == "IT_A").update({kind: "Earthquake"}))
+    check(result["returnCode"] == 0 and result["fatalErrors"] == 0, f"Unknown pattern type: {result}")
+    placed(result, "csiErrors" if etabs else "csiWarnings", "(IT_A)", f"{kind} 'Earthquake'", "not recognized")
+    described(result, patterns, kind, quake, "Snow")
+    if etabs:
+        check(result["errors"] == 1 and result["mismatches"][0].get("missingRows") == ["IT_A"], f"Deleted pattern: {result}")
+    else:
+        check(changed(result) == [("IT_A", kind, "Earthquake", "Dead")], f"Default pattern type: {result}")
+    check("reported: row" in result["approval"]["message"] and "not recognized" in result["approval"]["message"], f"Question without CSI's message: {result['approval']}")
+    approve(s, session, result)
+
+    # A Yes/No field takes Yes and No. Both programs store No for true and say nothing. ETABS does not name the two values here.
+    groups, group, flag = ("Group Definitions", "Name", "Steel") if etabs else ("Groups 1 - Definitions", "GroupName", "Selection")
+    result = edit_table(s, session, groups, lambda rows: rows + [{group: "IT_G", flag: "true"}])
+    check(changed(result) == [("IT_G", flag, "true", "No")] and not result.get("csiErrors"), f"true in a Yes/No field: {result}")
+    described(result, groups, flag, *(() if etabs else ("Yes", "No")))
+    approve(s, session, result)
+
+    # A new row with an unknown value is skipped, and the rows around it are added. CSI counts its records as submitted.
+    members, right, wrong, label = ("Group Assignments", "Line", "Frame", "UniqueName") if etabs else ("Groups 2 - Assignments", "Frame", "Beam", "ObjectLabel")
+    frames = s.read_table(session, s.profile["frame_table"], mode="ForEditing")[2]
+    names = [row[column(frames, "UniqueName", "Frame")] for row in frames][:3]
+    before = []
+
+    def add(types):
+        def edit(rows):
+            before[:] = rows
+            return rows + [{"GroupName": "IT_G", "ObjectType": kind_, label: n} for kind_, n in zip(types, names)]
+        return edit
+
+    result = edit_table(s, session, members, add((right, wrong, right)))
+    skipped("group member", result, members, f"row {len(before) + 2} (IT_G)", "ObjectType", wrong, right)
+    after = s.read_table(session, members, mode="ForEditing")[2]
+    check(sorted(row[label] for row in after if row["GroupName"] == "IT_G") == sorted([names[0], names[2]]), f"Members of IT_G: {after}")
+    # With the word from the description the row goes in.
+    names = names[1:2]
+    taken(right, edit_table(s, session, members, add((right,))))
+
+    if etabs:
+        # A design combination is of the type "Steel Frame", not "Steel".
+        design = "Steel Design Load Combination Data"
+        taken("combination", edit_table(s, session, s.profile["combo_table"], lambda rows: rows + [
+            {"Name": "IT-C", "Type": "Linear Add", "IsAuto": "No", "LoadName": "Dead", "SF": "1"}]))
+
+        def combo(design_type):
+            def edit(rows):
+                before[:] = rows
+                return rows + [{"DesignType": design_type, "ComboType": "Strength", "ComboName": "IT-C"}]
+            return edit
+
+        result = edit_table(s, session, design, combo("Steel"))
+        skipped("design combination", result, design, f"row {len(before) + 1} (Steel)", "DesignType", "Steel", "Steel Frame")
+        taken("Steel Frame", edit_table(s, session, design, combo("Steel Frame")))
+    else:
+        # SAP2000 27.1 reports "record skipped" for a frame section with an unknown shape and still adds a section of
+        # that name: its default, Rectangular 0.5 m by 0.3 m, whatever was submitted. The model is read back, so
+        # these are changed values for the user to judge and not a skipped row.
+        sections = "Frame Section Properties 01 - General"
+        result = edit_table(s, session, sections, lambda rows: rows + [
+            {"SectionName": "IT_S", "Material": rows[0]["Material"], "Shape": "Nonsense", "t3": "0.7", "t2": "0.4"}])
+        placed(result, "csiErrors", "(IT_S)", "Shape 'Nonsense'", "record skipped")
+        check(changed(result) == [("IT_S", "Shape", "Nonsense", "Rectangular"), ("IT_S", "t3", "0.7", "0.5"), ("IT_S", "t2", "0.4", "0.3")]
+              and not result.get("rowsNotAdded"), f"Unknown shape: {result}")
+        described(result, sections, "Shape", "Rectangular")
+        approve(s, session, result)
+    s.close(session, saveChanges=False)
+
+
 def append_row(path, values):
     """Add one row to an exported CSV, keeping its header and byte-order mark."""
     with open(path, "rb") as file:
@@ -844,6 +953,7 @@ SCENARIOS = [
     ("first-joint", first_joint_in_an_empty_table, {"SAP2000"}),
     ("kept-rows", rows_csi_keeps, {"SAP2000", "ETABS"}),
     ("ordinary-edits", ordinary_edits_verify, {"SAP2000", "ETABS"}),
+    ("wrong-values", wrong_values_are_explained, {"SAP2000", "ETABS"}),
     ("analysis", analysis_and_results, {"SAP2000", "ETABS"}),
     ("case-selection", run_chosen_cases, {"SAP2000", "ETABS"}),
     ("result-selection", results_by_case_and_combination, {"ETABS"}),

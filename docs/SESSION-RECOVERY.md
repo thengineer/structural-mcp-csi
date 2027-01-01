@@ -43,6 +43,11 @@ these levels:
 | Not applied | An edit CSI ignored: the cell still holds the value from before the import (`editsNotApplied`) | Reported with both values. The model did not change there, so nothing needs approval and the session stays usable. The table counts as not verified. Tell the user the edit is not in the model |
 | Major | Any other changed value, a possible unit error, an edit CSI replaced with a value of its own, missing rows, another order of stories or of the rows within one record, such as the points of a curve or the layers of a wall (`mismatches`) | The model is on hold until this is corrected or the user approves |
 
+A new row that CSI reports in its import log and does not add is no difference in the model: it
+is as before for that row. Such rows are listed in `rowsNotAdded`, with CSI's message in
+`csiErrors` and its description of the field in `fieldDescriptions`. Correct the value and import
+again. A row that existed before and is gone is a major difference.
+
 After a major difference the session is `NeedsApproval`: reading works, but editing, analysis,
 design and saving are refused, also when closing. `approval.message` in the result lists the
 differences. Nobody is asked yet, because most of them are the agent's own slips, such as a

@@ -25,7 +25,7 @@ public class TableExchangeTests : IDisposable
     private Action? _afterApply;
     private int _importErrors;
     private string _importLog = "";
-    private string _units = "", _field = "Name";
+    private string _units = "", _field = "Name", _description = "";
 
     public TableExchangeTests()
     {
@@ -67,7 +67,7 @@ public class TableExchangeTests : IDisposable
     private int Fields(string key, ref int version, ref int count, ref string[] keys, ref string[] names,
         ref string[] descriptions, ref string[] units, ref bool[] editable)
     {
-        version = 1; count = 1; keys = [_field]; names = [_field]; descriptions = [""]; units = [_units]; editable = [true];
+        version = 1; count = 1; keys = [_field]; names = [_field]; descriptions = [_description]; units = [_units]; editable = [true];
         return 0;
     }
 
@@ -348,13 +348,104 @@ public class TableExchangeTests : IDisposable
     }
 
     [Fact]
-    public void KeptRowsWithImportErrorsStillNeedRecovery()
+    public void ImportErrorsLeaveAKnownOutcomeOnceEveryTableWasReadBack()
     {
+        // CSI counts an error for a single record and returns 0. What became of the record is in the read-back.
         _importErrors = 1;
         var result = DeleteAllButNorth("North\r\nStillUsed");
+        Assert.Equal(1, result.Errors);
         Assert.Single(result.TablesWithDifferences!);
         Assert.Null(result.Approval);
-        Assert.Equal(ModelIntegrity.Uncertain, _session.Integrity);
+        Assert.Equal(ModelIntegrity.Modified, _session.Integrity);
+    }
+
+    private static string ErrorLog(string field, int record, string text) =>
+        $"*** Error Message 1 ***\r\nTable name:  FIRST\r\nField name:  {field}\r\nRecord:  {record}\r\n{text}\r\n\r\nFirst Table:  1 of 2 records successfully read\r\n";
+
+    private TableApplyResult ApplyRows(string field, string live, string submitted, string readBack, string description)
+    {
+        (_field, _description, _live["First"]) = (field, description, live);
+        var exports = CsiTableExchange.ReadDatabase(_session, _folder.FullName, ["First"], TableReadMode.ForEditing);
+        File.WriteAllText(exports[0].CsvPath, $"{field}\r\n{submitted}\r\n");
+        _afterApply = () => _live["First"] = readBack;
+        return CsiTableExchange.ApplyDatabase(_session, _folder.FullName, ["First"]);
+    }
+
+    [Fact]
+    public void ANewRowCsiSkippedIsReportedWithCsisDescriptionOfTheFieldAndNeedsNoApproval()
+    {
+        // ETABS 23.3.2 skips a group assignment of the type Frame with return code 0. Its description of the field names Line.
+        const string description = "This is one of the following incating the object type: Point, Line, Area, Link, Tendon, Strip.";
+        _importErrors = 1;
+        _importLog = ErrorLog("OBJECTTYPE", 2, "Item Frame not recognized; record skipped");
+        var result = ApplyRows("ObjectType", "Line", "Line\r\nFrame", "Line", description);
+        Assert.Equal(new[] { "First, row 2 (Frame), ObjectType 'Frame': Item Frame not recognized; record skipped" }, result.CsiErrors);
+        Assert.Null(result.CsiWarnings);
+        Assert.Equal(new FieldDescription("First", "ObjectType", description), Assert.Single(result.FieldDescriptions!));
+        var notAdded = Assert.Single(result.RowsNotAdded!);
+        Assert.Equal(("First", "row 2 (Frame)"), (notAdded.TableKey, Assert.Single(notAdded.Rows)));
+        // The model is as it was for that row: no major difference, nothing to approve, and work goes on.
+        Assert.Null(result.Mismatches);
+        Assert.Empty(result.VerifiedTableKeys);
+        Assert.Empty(result.UnverifiedTableKeys);
+        Assert.Null(result.Approval);
+        Assert.Equal(ModelIntegrity.Modified, _session.Integrity);
+        _session.RequireEditAccess();
+        Assert.Contains("New rows CSI reported and did not add: row 2 (Frame)", File.ReadAllText(result.ImportLogPath));
+    }
+
+    [Fact]
+    public void ARowThatIsGoneAfterCsiSkippedItNeedsApprovalAndTheQuestionQuotesCsi()
+    {
+        // ETABS 23.3.2 deletes an existing load pattern whose new type it does not know.
+        _importErrors = 1;
+        _importLog = ErrorLog("TYPE", 2, "Item Earthquake not recognized; record skipped");
+        var result = ApplyRows("Type", "Dead\r\nLive", "Dead\r\nEarthquake", "Dead", "This is one of the following load pattern types:  Dead, Live, Seismic");
+        Assert.Equal(new[] { "Earthquake" }, Assert.Single(result.Mismatches!).MissingRows);
+        Assert.Null(result.RowsNotAdded);
+        Assert.Single(result.CsiErrors!);
+        Assert.Single(result.FieldDescriptions!);
+        Assert.Equal("open", result.Approval!.Status);
+        Assert.Contains("Rows that are not in the model: Earthquake", result.Approval.Message);
+        Assert.Contains("reported: row 2 (Earthquake), Type 'Earthquake': Item Earthquake not recognized; record skipped", result.Approval.Message);
+        Assert.Equal(ModelIntegrity.NeedsApproval, _session.Integrity);
+    }
+
+    [Fact]
+    public void AValueCsiReplacedWithoutAMessageComesWithCsisDescriptionOfTheField()
+    {
+        // ETABS 23.3.2 and SAP2000 27.1.0 store No for true, 1 and On in a Yes/No field and report nothing.
+        const string description = "This item is Yes if the group is specified to be used for selection.  Otherwise it is No.";
+        _units = "-"; // so the only column is not taken for the row's name
+        var result = ApplyRows("Selection", "Yes", "true", "No", description);
+        var cell = Assert.Single(Assert.Single(result.Mismatches!).Cells);
+        Assert.Equal(("true", "No", ReadBack.NotTaken + ReadBack.OtherStored), (cell.Submitted, cell.ReadBack, cell.Note));
+        Assert.Equal(description, Assert.Single(result.FieldDescriptions!).Description);
+        Assert.Null(result.CsiErrors);
+        Assert.Equal("open", result.Approval!.Status);
+        Assert.Equal(ModelIntegrity.NeedsApproval, _session.Integrity);
+    }
+
+    [Fact]
+    public void ACellLeftEmptyIsNoWrongValueToDescribe()
+    {
+        // SAP2000 27.1.0 warns "Color field is blank; default value is used" for a group added by its name only.
+        _importLog = "*** Warning Message 1 ***\r\nTable name:  FIRST\r\nField name:  COLOR\r\nRecord:  1\r\nColor field is blank; default value is used\r\n\r\n";
+        _units = "-";
+        var result = ApplyRows("Color", "Red", "\"\"", "Green", "This is either a defined color or an Integer representation of the color.");
+        Assert.Equal(new[] { "First, row 1, Color '': Color field is blank; default value is used" }, result.CsiWarnings);
+        Assert.Equal(("", "Green"), (Assert.Single(Assert.Single(result.Mismatches!).Cells).Submitted, result.Mismatches![0].Cells[0].ReadBack));
+        Assert.Null(result.FieldDescriptions);
+        Assert.DoesNotContain("reported", result.Approval!.Message);
+    }
+
+    [Fact]
+    public void LiveFieldsCarryCsisDescription()
+    {
+        _description = "This item is Yes if the group is specified to be used for selection.  Otherwise it is No.";
+        Assert.Equal(_description, Assert.Single(TableCatalog.GetLiveFields(_session, "First")).Description);
+        _description = " ";
+        Assert.Null(Assert.Single(TableCatalog.GetLiveFields(_session, "First")).Description);
     }
 
     [Fact]
