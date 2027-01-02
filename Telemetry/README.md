@@ -16,6 +16,26 @@ takes longer than 60 s sends `launch_stalled` with the step it is in.
 installation and not a person. Installations are counted without any ID by `cohort_ping` (once per
 month), `weekly_ping` and `update_check` (once per day).
 
+### `outcome` and `result` answer two different questions
+
+- **`outcome`** is about the call: did the tool return a result, return an error, or was it withdrawn?
+  Every tool call has one, in every release.
+- **`result`** is about the engineer's task: what did the returned result achieve? Only a call with
+  `outcome` `success` has one, only for the tools listed below, and only from 0.6.1.
+
+They do not move together:
+
+| `outcome` | `result` | What happened |
+| --- | --- | --- |
+| `success` | `completed` | The analysis ran and every requested case finished. |
+| `success` | `incomplete` | The tool answered, and the answer says that a case did not finish. |
+| `success` | `not_verified` | The import was sent, and CSI stored something else than what was sent. |
+| `success` | none | A tool with nothing to add, or a release before 0.6.1. |
+| `error` | none | The tool refused or failed. `error_code` says why. |
+
+So a share of `success` is not a success rate, and a share of `error` is not a failure rate of the
+server. To ask whether things went well for the engineer, count `result`.
+
 ### `outcome`: did the tool answer
 
 | Value | Meaning |
@@ -23,9 +43,6 @@ month), `weekly_ping` and `update_check` (once per day).
 | `success` | The tool returned a result. This does **not** say that the engineer got what they asked for: an analysis can return with unfinished cases, and an import can return with values CSI changed. `result` says which. |
 | `error` | The tool answered with an error, and `error_code` says which. This is **not** always a failure of the server or of the CSI program. Many errors are the server doing its job: it refused a wrong table name (`unknown_table`), an edit that would delete rows (`rows_left_out`), or a save while the user's approval is open (`approval_required`). |
 | `cancelled` | The client withdrew the call before it ended, for example because the user interrupted the assistant. What the CSI program did with the call is not known. |
-
-So neither `success` nor `error` alone says whether something went well for the engineer. Read
-`success` together with `result`, and `error` together with `error_code`.
 
 ### `result`: what a successful call achieved
 
@@ -121,6 +138,29 @@ where the server raises it. When reading the numbers, sort the codes into:
 `ready`, `modified`, `needs_approval` (CSI changed a value and the user has not approved it yet) or
 `uncertain` (the server does not know what is in the model; the session is blocked).
 
+## A developer's or tester's own use: `tag` and `internal`
+
+A developer or tester can set `STRUCTURAL_MCP_CSI_TELEMETRY_TAG` on their machine. The server then
+marks what that machine sends, in one of two ways:
+
+| Property | On which events | Value |
+| --- | --- | --- |
+| `tag` | `mcp_tool_call`, `launch_stalled`, `server_update`, `mcp_problem_report` | The tag as it was set |
+| `internal` | `cohort_ping`, `weekly_ping`, `update_check` | `true` |
+
+The counting events say only that a tag is set, never which one. Neither property is ever `false` or empty: a machine without a tag sends neither.
+
+So there is no single filter for all events:
+
+- tool calls and the other events of a run: `tag` is not set;
+- installation counts: `internal` is not set.
+
+A build made on a developer's machine also has `-local` in `server_version`, on every event.
+
+The events of `.github/workflows/download-stats.yml` do not come from the server.
+`release_asset_downloads` has a property `tag` of its own, which is the name of the release
+(`v0.7.0`). A filter "`tag` is not set" that is applied to all events removes every one of them.
+
 ## What changed between releases
 
 A value that did not exist yet is missing from older events. It was not zero.
@@ -128,7 +168,7 @@ A value that did not exist yet is missing from older events. It was not zero.
 | Release | What changed |
 | --- | --- |
 | 0.3.0 | `outcome` with its three values. An error has no reason. |
-| 0.4.0 | `error_code` with 25 codes, and `csi_return_code`. A failure without a code of its own is `other`. The `tag` that marks a developer's or tester's own use. |
+| 0.4.0 | `error_code` with 25 codes, and `csi_return_code`. A failure without a code of its own is `other`. `tag`, and `internal` on `cohort_ping`. Before, a developer's own use cannot be told apart. |
 | 0.6.0 | 44 more codes, so failures that were `other` or `csi_error` before now have their own. A failed start of a CSI program was `start_failed` whatever went wrong; from here each launch step has its own code (`launch_failed`, `process_exited`, `version_check_failed` and others). `exception_type`, `code_location`, `product`, `product_release`, `client`. The `launch_stalled` event. |
-| 0.6.1 | `result`, `design_results`, `csi_warnings`, `model_state`, the table names, `client_version`, `install_kind`, `updates`. Before, a `success` says nothing about what was achieved. The `weekly_ping`, `update_check` and `server_update` events. |
+| 0.6.1 | `result`, `design_results`, `csi_warnings`, `model_state`, the table names, `client_version`, `install_kind`, `updates`. Before, a `success` says nothing about what was achieved. The `weekly_ping`, `update_check` and `server_update` events; the first two carry `internal`. |
 | 0.7.0 | `edits_not_applied`; before, such a call was `not_verified` (read in the code, not checked in the data). `model_state` `needs_approval`. The error `table_empty` is gone. In 0.6.0 and 0.6.1 it was the answer to an export of a table that has no rows in the model. |
