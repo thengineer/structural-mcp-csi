@@ -38,7 +38,7 @@ $groups = [ordered]@{
 if (-not $App) {
     dotnet build (Join-Path $root 'structural-mcp-csi.csproj') -c Release -v quiet -nologo | Out-Host
     if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
-    $App = Join-Path $root 'bin/Release/net8.0-windows'
+    $App = Join-Path $root 'bin/Release/net10.0-windows'
 }
 $tools = @{}
 Get-ServerTools (Join-Path $App 'structural-mcp-csi.exe') | ForEach-Object { $tools[$_.name] = $_.description }

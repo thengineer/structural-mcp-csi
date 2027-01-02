@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-- 64-bit Windows, with the .NET 8 Windows Desktop Runtime.
+- 64-bit Windows, with the .NET 10 Windows Desktop Runtime.
 - The .NET SDK specified in `global.json` (servicing patches in the same feature band are accepted).
 - A `CSiAPIv1.dll` to compile against. The default is the SAP2000 27 installation. Pass `-p:CsiApiPath="C:\path\to\CSiAPIv1.dll"` to use another one. The code must compile against API 2.12, the version CI uses.
 
@@ -113,7 +113,7 @@ The integration tests (`tests/integration/live_test.py`) can also run on their o
 
 ```powershell
 dotnet build structural-mcp-csi.csproj -c Release
-python tests/integration/live_test.py bin/Release/net8.0-windows/structural-mcp-csi.exe
+python tests/integration/live_test.py bin/Release/net10.0-windows/structural-mcp-csi.exe
 ```
 
 They drive the real server over MCP and build disposable models from scratch in a temporary folder. By default they run on the newest ETABS and SAP2000; `--only`, `--scenario` and `--skip` narrow the run. If anything fails, the models, the server log and `report.json` are kept for inspection.

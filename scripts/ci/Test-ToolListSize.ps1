@@ -8,7 +8,7 @@ conversation, so the tool list is kept terse. This measures the compact JSON of 
 server reports. Raise the budget deliberately, after trimming what you can.
 
 .EXAMPLE
-./scripts/ci/Test-ToolListSize.ps1 -App bin/Release/net8.0-windows
+./scripts/ci/Test-ToolListSize.ps1 -App bin/Release/net10.0-windows
 #>
 param(
     [Parameter(Mandatory)][string]$App,

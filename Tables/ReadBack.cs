@@ -198,10 +198,10 @@ internal static partial class ReadBack
                 if (right.TryGetValue(key, out var other) && free.Remove(other)) pairs[row] = other;
         }
         // Identical rows next: a long membership list in another order must not be searched row by row.
-        var identical = others.Where(free.Contains).GroupBy(row => string.Join('\u001f', row.Cells), StringComparer.Ordinal)
+        var identical = others.Where(free.Contains).GroupBy(row => string.Join<string>('\u001f', row.Cells), StringComparer.Ordinal)
             .ToDictionary(g => g.Key, g => new Queue<Row>(g), StringComparer.Ordinal);
         foreach (var row in rows.Where(row => !pairs.ContainsKey(row)))
-            if (identical.GetValueOrDefault(string.Join('\u001f', row.Cells)) is { Count: > 0 } same)
+            if (identical.GetValueOrDefault(string.Join<string>('\u001f', row.Cells)) is { Count: > 0 } same)
             {
                 pairs[row] = same.Dequeue();
                 free.Remove(pairs[row]);
