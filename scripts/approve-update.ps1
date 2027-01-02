@@ -85,7 +85,7 @@ try {
     $release.assets | Where-Object name -match '\.(zip|mcpb)$' | ForEach-Object { Write-Host "  $($_.downloadCount)  $($_.name)" }
     Write-Host 'Look at its tool runs, failures and problem reports in PostHog before you go on.'
     if ($days -lt 3) { Write-Warning 'That is less than 3 days. Go on only for an urgent fix.' }
-    if (-not $WhatIfPreference -and (Read-Host "Update everyone to $Version? [y/N]") -notmatch '^(y|yes)$') { Write-Host 'Not approved.'; return }
+    if (-not $WhatIfPreference -and (Read-Host "Update everyone to ${Version}? [y/N]") -notmatch '^(y|yes)$') { Write-Host 'Not approved.'; return }
 
     $signer = [Security.Cryptography.ECDsa]::Create()
     try {
