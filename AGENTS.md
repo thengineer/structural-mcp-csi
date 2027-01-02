@@ -55,12 +55,10 @@ Tool signatures must not use CSI types; see `docs/BUILD-PUBLISH.md`.
 
 ## CSI's software
 
-CSI's license agreement forbids reverse engineering its software and passing it on.
-
-- Do not decompile or disassemble CSI's binaries. Learn how the programs behave from CSI's API help,
-  release notes and knowledge base, and by observing them from outside.
-- `CSiAPIv1.dll` is a compile-time reference only. It is never copied to the output or shipped, and
-  CI checks that.
+- `CSiAPIv1.dll` is a compile-time reference only. CSI's license agreement does not allow passing
+  its software on, so the file is never copied to the output or shipped, and CI checks that.
+- `CSiAPIv1.dll` may be decompiled to understand the API. CSI's code is read, never copied into
+  this repository.
 
 ## Pull requests
 
