@@ -300,4 +300,8 @@ public sealed class TelemetryService : IHostedService, IDisposable
 /// <summary>What usage data says about updates.</summary>
 internal sealed record UpdateFacts(Install Install, bool Enabled, UpdateState State, string MonthlyMarker);
 
+/// <summary>
+/// Whether a tool call returned a result, returned an error, or was withdrawn by the client. It says nothing about
+/// what a returned result achieved for the engineer: that is <see cref="CallFacts.Result"/>. See Telemetry/README.md.
+/// </summary>
 internal enum ToolOutcome { Success, Error, Cancelled }
