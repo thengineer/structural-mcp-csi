@@ -36,7 +36,7 @@ internal sealed record LaterTable(string Key, TableData Before, TableData Now)
     private static IEnumerable<string> Rows(TableData table)
     {
         int width = table.FieldKeys.Length;
-        return Enumerable.Range(0, table.RowCount).Select(row => string.Join('\u001f', new ArraySegment<string>(table.Cells, row * width, width)));
+        return Enumerable.Range(0, table.RowCount).Select(row => string.Join<string>('\u001f', new ArraySegment<string>(table.Cells, row * width, width)));
     }
 }
 
